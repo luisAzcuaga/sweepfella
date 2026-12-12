@@ -65,7 +65,10 @@ namespace Sweepfella
         readonly ProgramsPage programs;
         readonly LeftoversPage leftovers;
         readonly RepairsPage repairs;
+        readonly HealthPage health;
         readonly PageHost pages = new PageHost();
+        readonly PageHost healthTabs = new PageHost(true);
+        static int healthTab;   // the Health tab's selected sub-tab, kept when the window is rebuilt
         readonly LinkLabel about = new LinkLabel { AutoSize = true, Margin = new Padding(0, 10, 14, 0) };
         readonly ComboBox theme = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110, Margin = new Padding(0, 6, 8, 0) };
         readonly ComboBox language = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 100, Margin = new Padding(0, 6, 0, 0) };
@@ -88,10 +91,16 @@ namespace Sweepfella
             programs = new ProgramsPage();
             leftovers = new LeftoversPage(isAdmin);
             repairs = new RepairsPage();
+            health = new HealthPage();
             pages.AddPage(L.T("main.tab.cleanup"), cleaner);
             pages.AddPage(L.T("main.tab.programs"), programs);
             pages.AddPage(L.T("main.tab.leftovers"), leftovers);
-            pages.AddPage(L.T("main.tab.repairs"), repairs);
+            // Health holds two read-only reports: the system checks and the registry settings malware changes.
+            healthTabs.AddPage(L.T("health.tab.system"), health);
+            healthTabs.AddPage(L.T("health.tab.registry"), repairs);
+            healthTabs.SelectedIndex = healthTab;
+            healthTabs.SelectedIndexChanged += (s, e) => healthTab = healthTabs.SelectedIndex;
+            pages.AddPage(L.T("main.tab.health"), healthTabs);
             pages.SelectedIndex = pageIndex;
             Controls.Add(pages);
             if (!isAdmin) Controls.Add(AdminBanner());   // added after the pages so it docks above them
@@ -125,7 +134,7 @@ namespace Sweepfella
             PerformLayout();
         }
 
-        public bool IsBusy { get { return cleaner.IsBusy || programs.IsBusy || leftovers.IsBusy || repairs.IsBusy; } }
+        public bool IsBusy { get { return cleaner.IsBusy || programs.IsBusy || leftovers.IsBusy || repairs.IsBusy || health.IsBusy; } }
         public int SelectedPage { get { return pages.SelectedIndex; } }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)

@@ -1,0 +1,278 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Xml.Linq;
+using Microsoft.Win32;
+
+namespace Sweepfella
+{
+    public enum HealthActionKind { DeleteTask, DeleteService, DeleteShellExtension, DeleteStartupSwitches, DisableStartup, Open, Copy }
+
+    /// <summary>A remembered on/off switch for a startup entry: a value under Explorer\StartupApproved\&lt;Key&gt;.</summary>
+    public sealed class StartupSwitch
+    {
+        public RegistryHive Hive;
+        public string Key;    // Run, Run32 or StartupFolder
+        public string Name;
+        public string Where
+        {
+            get { return (Hive == RegistryHive.CurrentUser ? @"HKCU\" : @"HKLM\") + @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\" + Key; }
+        }
+    }
+
+    /// <summary>Something that starts with Windows and how it can be switched off, if it can.</summary>
+    public sealed class StartupEntry
+    {
+        public string Name;
+        public string Info;            // where it starts from, and its file
+        public string Source;          // run, folder, task, service, driver_service, app
+        public StartupSwitch Switch;   // run, folder: the switch Task Manager's Startup page uses
+        public string TaskPath;        // task
+        public string AppKey;          // app: registry path of its startup task, under HKCU
+        public bool CanDisable { get { return Switch != null || TaskPath != null || AppKey != null; } }
+    }
+
+    /// <summary>What the Health tab can do about a finding: a fix that can be undone, or a shortcut to the right tool.</summary>
+    public sealed class HealthAction
+    {
+        public HealthActionKind Kind;
+        public string Label;          // strings: health.action.<Label>
+        public string Target;         // task path, service name, handler key, file to open or text to copy
+        public string Arguments;
+        public readonly List<StartupSwitch> Switches = new List<StartupSwitch>();
+        public readonly List<StartupEntry> Entries = new List<StartupEntry>();
+        public bool IsFix { get { return Kind != HealthActionKind.Open && Kind != HealthActionKind.Copy; } }
+
+        // Parts: a finding made of several items lets the user pick which ones to act on.
+        public int PartCount { get { return Kind == HealthActionKind.DeleteStartupSwitches ? Switches.Count : Kind == HealthActionKind.DisableStartup ? Entries.Count : 0; } }
+        public string PartName(int i) { return Kind == HealthActionKind.DeleteStartupSwitches ? Switches[i].Name : Entries[i].Name; }
+        public string PartInfo(int i) { return Kind == HealthActionKind.DeleteStartupSwitches ? Switches[i].Where : Entries[i].Info; }
+        public bool PartCanAct(int i) { return Kind == HealthActionKind.DeleteStartupSwitches || Entries[i].CanDisable; }
+        /// <summary>Leftovers start out selected; switching off something that works is opt-in.</summary>
+        public bool PickedByDefault { get { return Kind == HealthActionKind.DeleteStartupSwitches; } }
+    }
+
+    public sealed class FixResult
+    {
+        public string Backup;     // file written before changing anything, or null when the change needs none
+        public int Done;
+        public int NeedAdmin;     // parts skipped because they need administrator rights
+    }
+
+    /// <summary>
+    /// The Health tab's fixes. Each one checks again that the problem is still there, saves what it is about to
+    /// remove in a "Sweepfella-backups" folder next to the exe (a .reg file or the task's XML) and only then changes
+    /// anything. Switching startup entries off needs no backup: it flips the same switch Task Manager does.
+    /// </summary>
+    public static class HealthFixer
+    {
+        const string ApprovedPath = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
+
+        public static string BackupFolder
+        {
+            get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Sweepfella-backups"); }
+        }
+
+        /// <param name="parts">For actions made of parts: the indexes to act on (null = all of them).</param>
+        /// <exception cref="UnauthorizedAccessException">The fix needs administrator rights.</exception>
+        public static FixResult Apply(HealthAction action, ICollection<int> parts = null)
+        {
+            Func<int, bool> picked = i => parts == null || parts.Contains(i);
+            switch (action.Kind)
+            {
+                case HealthActionKind.DeleteTask: return DeleteTask(action.Target);
+                case HealthActionKind.DeleteService: return DeleteService(action.Target);
+                case HealthActionKind.DeleteShellExtension: return DeleteShellExtension(action.Target);
+                case HealthActionKind.DeleteStartupSwitches: return DeleteSwitches(action.Switches.Where((s, i) => picked(i)).ToList());
+                case HealthActionKind.DisableStartup: return Disable(action.Entries.Where((e, i) => picked(i) && e.CanDisable).ToList());
+            }
+            throw new InvalidOperationException();
+        }
+
+        static FixResult DeleteTask(string path)
+        {
+            dynamic service = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
+            service.Connect();
+            int slash = path.LastIndexOf('\\');
+            dynamic folder = service.GetFolder(slash <= 0 ? "\\" : path.Substring(0, slash));
+            string name = path.Substring(slash + 1);
+            string xml = (string)folder.GetTask(name).Xml;
+            if (!HealthScanner.IsMissing(HealthScanner.TaskCommand(xml))) throw new InvalidOperationException(L.T("health.fix.changed"));
+
+            string backup = NewBackup("task", name, ".xml");
+            File.WriteAllText(backup, xml, Encoding.Unicode);
+            try { folder.DeleteTask(name, 0); }
+            catch (Exception) { Discard(backup); throw; }
+            return new FixResult { Backup = backup, Done = 1 };
+        }
+
+        static FixResult DeleteService(string name)
+        {
+            string keyPath = HealthScanner.ServicesPath + "\\" + name;
+            using (var k = Registry.LocalMachine.OpenSubKey(keyPath))
+                if (k == null || !HealthScanner.IsMissing(HealthScanner.ResolveImage(k.GetValue("ImagePath") as string)))
+                    throw new InvalidOperationException(L.T("health.fix.changed"));
+            RequireAdmin();
+            string backup = NewBackup("service", name, ".reg");
+            ExportKey(@"HKLM\" + keyPath, backup);
+            string output;
+            if (RunTool("sc.exe", "delete \"" + name + "\"", out output) != 0) { Discard(backup); throw new InvalidOperationException(output.Trim()); }
+            return new FixResult { Backup = backup, Done = 1 };
+        }
+
+        /// <param name="handler">Path under Software\Classes, e.g. "*\shellex\ContextMenuHandlers\Name".</param>
+        static FixResult DeleteShellExtension(string handler)
+        {
+            var result = new FixResult();
+            foreach (var hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
+            {
+                using (var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64))
+                using (var classes = baseKey.OpenSubKey(@"Software\Classes", hive == RegistryHive.CurrentUser || Elevation.IsAdmin()))
+                {
+                    if (classes == null) continue;
+                    using (var k = classes.OpenSubKey(handler))
+                        if (k == null) continue;
+                    if (hive == RegistryHive.LocalMachine && !Elevation.IsAdmin()) { result.NeedAdmin++; continue; }
+                    string backup = NewBackup("menu", Path.GetFileName(handler) + (hive == RegistryHive.CurrentUser ? " (user)" : ""), ".reg");
+                    ExportKey((hive == RegistryHive.CurrentUser ? @"HKCU\" : @"HKLM\") + @"Software\Classes\" + handler, backup);
+                    classes.DeleteSubKeyTree(handler);
+                    result.Backup = backup;
+                    result.Done++;
+                }
+            }
+            if (result.Done == 0 && result.NeedAdmin > 0) throw new UnauthorizedAccessException();
+            return result;
+        }
+
+        static FixResult DeleteSwitches(List<StartupSwitch> switches)
+        {
+            var result = new FixResult();
+            bool admin = Elevation.IsAdmin();
+            var reg = new StringBuilder("Windows Registry Editor Version 5.00\r\n");
+            var removed = new List<Action>();
+            foreach (var group in switches.GroupBy(s => new { s.Hive, s.Key }))
+            {
+                if (group.Key.Hive == RegistryHive.LocalMachine && !admin) { result.NeedAdmin += group.Count(); continue; }
+                string path = ApprovedPath + "\\" + group.Key.Key;
+                var baseKey = RegistryKey.OpenBaseKey(group.Key.Hive, RegistryView.Registry64);
+                var key = baseKey.OpenSubKey(path, true);
+                if (key == null) { baseKey.Dispose(); continue; }
+                reg.Append("\r\n[" + (group.Key.Hive == RegistryHive.CurrentUser ? "HKEY_CURRENT_USER\\" : "HKEY_LOCAL_MACHINE\\") + path + "]\r\n");
+                foreach (var s in group)
+                {
+                    var data = key.GetValue(s.Name) as byte[];
+                    if (data == null) continue;
+                    reg.Append("\"" + s.Name.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"=hex:" + string.Join(",", data.Select(b => b.ToString("x2"))) + "\r\n");
+                    string name = s.Name;
+                    removed.Add(() => key.DeleteValue(name, false));
+                    result.Done++;
+                }
+                removed.Add(() => { key.Dispose(); baseKey.Dispose(); });
+            }
+            if (result.Done > 0)
+            {
+                result.Backup = NewBackup("startup", "switches", ".reg");
+                File.WriteAllText(result.Backup, reg.ToString(), Encoding.Unicode);   // saved before the first value goes
+            }
+            foreach (var act in removed) act();
+            if (result.Done == 0 && result.NeedAdmin > 0) throw new UnauthorizedAccessException();
+            return result;
+        }
+
+        static FixResult Disable(IList<StartupEntry> entries)
+        {
+            var result = new FixResult();
+            foreach (var e in entries)
+            {
+                try
+                {
+                    if (e.Switch != null) SwitchOff(e.Switch);
+                    else if (e.TaskPath != null) SetTaskEnabled(e.TaskPath, false);
+                    else if (e.AppKey != null)
+                        using (var k = Registry.CurrentUser.OpenSubKey(e.AppKey, true))
+                        {
+                            if (k == null) continue;
+                            k.SetValue("State", 1, RegistryValueKind.DWord);   // 1 = switched off by the user
+                        }
+                    else continue;
+                    result.Done++;
+                }
+                catch (UnauthorizedAccessException) { result.NeedAdmin++; }
+                catch (System.Security.SecurityException) { result.NeedAdmin++; }
+            }
+            if (result.Done == 0 && result.NeedAdmin > 0) throw new UnauthorizedAccessException();
+            return result;
+        }
+
+        /// <summary>Writes what Task Manager writes when an entry is disabled: 03 00 00 00 followed by the time.</summary>
+        static void SwitchOff(StartupSwitch s)
+        {
+            var data = new byte[12];
+            data[0] = 3;
+            BitConverter.GetBytes(DateTime.UtcNow.ToFileTimeUtc()).CopyTo(data, 4);
+            using (var baseKey = RegistryKey.OpenBaseKey(s.Hive, RegistryView.Registry64))
+            using (var k = baseKey.CreateSubKey(ApprovedPath + "\\" + s.Key))
+                k.SetValue(s.Name, data, RegistryValueKind.Binary);
+        }
+
+        static void SetTaskEnabled(string path, bool enabled)
+        {
+            dynamic service = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
+            service.Connect();
+            int slash = path.LastIndexOf('\\');
+            dynamic folder = service.GetFolder(slash <= 0 ? "\\" : path.Substring(0, slash));
+            folder.GetTask(path.Substring(slash + 1)).Enabled = enabled;
+        }
+
+        static void RequireAdmin()
+        {
+            if (!Elevation.IsAdmin()) throw new UnauthorizedAccessException();
+        }
+
+        static string NewBackup(string kind, string name, string extension)
+        {
+            Directory.CreateDirectory(BackupFolder);
+            string safe = new string(name.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c).ToArray());
+            return Path.Combine(BackupFolder, DateTime.Now.ToString("yyyyMMdd-HHmmss") + " " + kind + " " + safe + extension);
+        }
+
+        /// <summary>Removes a backup written for a change that then didn't happen, and the folder if that leaves it empty.</summary>
+        static void Discard(string backup)
+        {
+            try
+            {
+                File.Delete(backup);
+                if (!Directory.EnumerateFileSystemEntries(BackupFolder).Any()) Directory.Delete(BackupFolder);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        static void ExportKey(string key, string file)
+        {
+            string output;
+            if (RunTool("reg.exe", "export \"" + key + "\" \"" + file + "\" /y", out output) != 0 || !File.Exists(file))
+            {
+                Discard(file);
+                throw new IOException(L.T("health.fix.backup_failed", output.Trim()));
+            }
+        }
+
+        static int RunTool(string file, string arguments, out string output)
+        {
+            var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, file), arguments)
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            };
+            using (var p = Process.Start(info))
+            {
+                output = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
+                p.WaitForExit();
+                return p.ExitCode;
+            }
+        }
+    }
+}

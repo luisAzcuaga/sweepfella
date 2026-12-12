@@ -38,6 +38,14 @@ namespace Sweepfella
             if (IsHandleCreated && states != null && item.StateImageIndex != mark) item.StateImageIndex = mark;
         }
 
+        /// <summary>Removes a row's checkbox: for rows in a checkable list that have nothing to select.</summary>
+        public void HideCheckBox(ListViewItem item)
+        {
+            if (!IsHandleCreated || item.ListView != this) return;
+            var state = new LVITEM { stateMask = LVIS_STATEIMAGEMASK, state = 0 };
+            SendMessage(Handle, LVM_SETITEMSTATE, (IntPtr)item.Index, ref state);
+        }
+
         public bool IsMixed(ListViewItem item)
         {
             return IsHandleCreated && item.StateImageIndex == Mixed;
@@ -187,7 +195,22 @@ namespace Sweepfella
             return Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B);
         }
 
-        const int LVM_GETIMAGELIST = 0x1002, LVM_SETIMAGELIST = 0x1003, LVSIL_STATE = 2;
+        const int LVM_GETIMAGELIST = 0x1002, LVM_SETIMAGELIST = 0x1003, LVSIL_STATE = 2, LVM_SETITEMSTATE = 0x102B, LVIS_STATEIMAGEMASK = 0xF000;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct LVITEM
+        {
+            public int mask, iItem, iSubItem, state, stateMask;
+            public IntPtr pszText;
+            public int cchTextMax, iImage;
+            public IntPtr lParam;
+            public int iIndent, iGroupId, cColumns;
+            public IntPtr puColumns, piColFmt;
+            public int iGroup;
+        }
+
+        [DllImport("user32.dll")]
+        static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, ref LVITEM lParam);
 
         [DllImport("comctl32.dll")]
         static extern int ImageList_GetImageCount(IntPtr himl);

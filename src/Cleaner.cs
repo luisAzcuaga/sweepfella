@@ -105,6 +105,12 @@ namespace Sweepfella
 
             list.Add(new Category
             {
+                Id = "servicing_logs", Group = system, Name = L.T("cat.servicing_logs.name"), DefaultChecked = true, UsesAgeFilter = true, RequiresAdmin = true,
+                Description = L.T("cat.servicing_logs.desc"),
+            }.Dir(Env.Combine(win, "Logs", "CBS")));
+
+            list.Add(new Category
+            {
                 Id = "old_versions", Group = system, Name = L.T("cat.old_versions.name"), DefaultChecked = true,
                 Description = L.T("cat.old_versions.desc"),
                 FileSource = OldVersions.Find, AfterDelete = OldVersions.CleanUpAfter,

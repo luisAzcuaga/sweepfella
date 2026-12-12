@@ -20,6 +20,7 @@ namespace Sweepfella
                 case "--analyze": return Report(Analyze);
                 case "--details": return Report(Details);
                 case "--registry": return Report(Registry);
+                case "--health": return Report(Health);
                 case "--programs": return Report(ListPrograms);
                 case "--leftovers": return Report(() => ListLeftovers(args.Contains("--all")));
                 case "--check-updates":
@@ -99,6 +100,24 @@ namespace Sweepfella
             }
             int changed = findings.Count(f => f.Status == RepairStatus.Changed), unusual = findings.Count(f => f.Status == RepairStatus.Unusual);
             Console.WriteLine(changed + unusual == 0 ? L.T("repairs.summary_ok", findings.Count) : L.T("repairs.summary", changed, unusual, findings.Count));
+        }
+
+        static void Health()
+        {
+            var findings = HealthScanner.Scan();
+            foreach (var area in HealthScanner.Areas)
+            {
+                Console.WriteLine("== " + L.T("health.area." + area));
+                foreach (var f in findings.Where(f => f.Area == area).OrderByDescending(f => f.Status))
+                {
+                    string name = L.T("health." + f.Id + ".name") + (f.Subject != null ? ": " + f.Subject : "");
+                    Console.WriteLine("  {0,-16} {1,-50} {2}", L.T("health.status." + f.Status.ToString().ToLowerInvariant()), name, f.Found);
+                    if (f.Status != HealthStatus.Ok)
+                        foreach (var line in f.Details) Console.WriteLine("                     " + line);
+                }
+            }
+            int attention = findings.Count(f => f.Status == HealthStatus.Attention), notes = findings.Count(f => f.Status == HealthStatus.Note);
+            Console.WriteLine(attention + notes == 0 ? L.T("health.summary_ok", findings.Count) : L.T("health.summary", attention, notes, findings.Count));
         }
 
         static void ListPrograms()

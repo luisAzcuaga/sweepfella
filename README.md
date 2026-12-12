@@ -85,7 +85,20 @@ From WSL:
 ./build.sh --console  # bin/Sweepfella-console.exe — same app with a console, for the read-only report modes below
 ```
 
-**Repairs**
+**Health › System**
+Looks for what makes a Windows installation feel older than it is, as general patterns rather than a list of known
+products: scheduled tasks, services, drivers and right-click extensions left behind by removed programs; everything
+that starts with the PC, grouped by maker; drivers, services, programs and components that fail again and again;
+shutdowns without warning; old driver versions, servicing logs and virtual disks that only grow; plus disk health,
+TRIM, free space and the power plan. Each result explains what it is and what to do.
+
+Where the fix is safe and can be undone, a button does it: deleting a task, service or menu extension whose file is
+gone, removing leftover startup switches (each saved first as a `.reg` or `.xml` in `Sweepfella-backups` next to the
+exe), and turning startup entries off with the same switch Task Manager uses. Findings made of several items expand
+so you can tick only the ones to act on. Everything else opens the Windows tool
+where it is dealt with.
+
+**Health › Registry**
 Checks registry settings that malware is known to change: blocked Task Manager, Registry Editor or command prompt,
 programs redirected through Image File Execution Options, a hijacked sign-in (`Winlogon` Shell/Userinit),
 `AppInit_DLLs`, broken `.exe` handling, "Show hidden files" that won't stick, Microsoft Defender turned off by policy,
@@ -99,7 +112,8 @@ Sweepfella-console.exe --analyze     # what the Cleanup tab would free
 Sweepfella-console.exe --details     # the same, item by item
 Sweepfella-console.exe --programs    # installed programs, runtime status and dependencies
 Sweepfella-console.exe --leftovers   # leftover folders
-Sweepfella-console.exe --registry    # the Repairs tab's checks
+Sweepfella-console.exe --registry    # Health › Registry checks
+Sweepfella-console.exe --health      # Health › System checks
 Sweepfella-console.exe --inspect <folder>   # clues about who owns a folder
 ```
 

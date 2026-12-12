@@ -12,9 +12,9 @@ namespace Sweepfella
     /// </summary>
     sealed class PageHost : UserControl
     {
-        const int StripHeight = 36;
-
-        readonly Panel strip = new Panel { Dock = DockStyle.Top, Height = StripHeight + 1, Padding = new Padding(0, 0, 0, 1) };   // 1 px for the bottom border
+        readonly int stripHeight;
+        readonly Color stripColor;
+        readonly Panel strip = new Panel { Dock = DockStyle.Top, Padding = new Padding(0, 0, 0, 1) };   // 1 px for the bottom border
         readonly FlowLayoutPanel tabsRow = new FlowLayoutPanel { Dock = DockStyle.Left, AutoSize = true, WrapContents = false, Padding = new Padding(6, 0, 0, 0), Margin = new Padding(0) };
         readonly Panel body = new Panel { Dock = DockStyle.Fill };
         readonly List<Control> pages = new List<Control>();
@@ -27,10 +27,17 @@ namespace Sweepfella
             Dock = DockStyle.Right, AutoSize = true, WrapContents = false, Padding = new Padding(0, 0, 6, 0), Margin = new Padding(0),
         };
 
-        public PageHost()
+        /// <summary>Raised when another page is selected.</summary>
+        public event EventHandler SelectedIndexChanged;
+
+        /// <param name="nested">Tabs inside a page of another PageHost: a slimmer strip in the page's own color.</param>
+        public PageHost(bool nested = false)
         {
             Dock = DockStyle.Fill;
-            strip.BackColor = Theme.Back;
+            stripHeight = nested ? 30 : 36;
+            stripColor = nested ? Theme.Page : Theme.Back;
+            strip.Height = stripHeight + 1;
+            strip.BackColor = stripColor;
             body.BackColor = Theme.Page;
             strip.Paint += (s, e) =>
             {
@@ -50,7 +57,7 @@ namespace Sweepfella
             pages.Add(page);
             body.Controls.Add(page);
 
-            var button = new TabButton { Text = title, Height = StripHeight };
+            var button = new TabButton { Text = title, Height = stripHeight, BackColor = stripColor };
             button.Click += (s, e) => SelectedIndex = index;
             buttons.Add(button);
             tabsRow.Controls.Add(button);
@@ -73,6 +80,7 @@ namespace Sweepfella
                     pages[i].Visible = i == value;
                     buttons[i].Selected = i == value;
                 }
+                if (SelectedIndexChanged != null) SelectedIndexChanged(this, EventArgs.Empty);
             }
         }
 
@@ -94,7 +102,6 @@ namespace Sweepfella
                 SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
                 Cursor = Cursors.Hand;
                 Margin = new Padding(0);
-                BackColor = Theme.Back;
             }
 
             public bool Selected
