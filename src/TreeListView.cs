@@ -64,6 +64,14 @@ namespace Sweepfella
                     ToggleRequested(hit.Item);
                     return;
                 }
+                // A double click elsewhere on a row makes the native list toggle its checkbox, which would also bring
+                // back one that was hidden. Here it expands or collapses the row instead, and is otherwise a click.
+                if (m.Msg == WM_LBUTTONDBLCLK)
+                {
+                    if (hit.Item != null && hit.Item.ImageIndex != NoArrow && hit.Location != ListViewHitTestLocations.Image && ExpandRequested != null)
+                        ExpandRequested(hit.Item);
+                    m.Msg = WM_LBUTTONDOWN;
+                }
             }
             else if (ToggleRequested != null && m.Msg == WM_KEYDOWN && m.WParam.ToInt64() == VK_SPACE && FocusedItem != null)
             {

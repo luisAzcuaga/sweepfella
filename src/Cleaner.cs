@@ -27,6 +27,8 @@ namespace Sweepfella
         public readonly List<string[]> Patterns = new List<string[]>();  // { folder, pattern }, top level only
         public Func<List<Entry>> ItemSource;   // things that aren't files to delete (old driver versions, virtual disks), listed by custom logic
         public Func<Entry, Result> ItemCleaner; // deals with one of them; Bytes is what it really freed
+        public Action<int, int> Progress;      // called before each item is cleaned with (items done, items in all); these take seconds each
+        public bool Compacts;                  // shrinks something in place instead of deleting files (virtual disks)
         public bool UnknownSize;               // what cleaning frees is only known afterwards
         public string Unavailable;             // why it can't be cleaned from here (shown as its Status); null when it can
         public string UnavailableWhy;          // the longer explanation, added to the description
@@ -183,7 +185,7 @@ namespace Sweepfella
 
             list.Add(new Category
             {
-                Id = "virtual_disks", Group = system, Name = L.T("cat.virtual_disks.name"), RequiresAdmin = true, UnknownSize = true,
+                Id = "virtual_disks", Group = system, Name = L.T("cat.virtual_disks.name"), RequiresAdmin = true, UnknownSize = true, Compacts = true,
                 Description = L.T("cat.virtual_disks.desc"), Warning = L.T("cat.virtual_disks.warning"),
                 Unavailable = VirtualDisks.RunningFromWsl ? L.T("cat.virtual_disks.from_wsl") : null, UnavailableWhy = L.T("cat.virtual_disks.from_wsl_why"),
                 ItemSource = VirtualDisks.Items, ItemCleaner = VirtualDisks.Clean,
@@ -277,10 +279,13 @@ namespace Sweepfella
             }
             if (c.ItemSource != null)
             {
-                foreach (var e in c.ItemSource().Where(e => Allowed(only, e.Path)))
+                var items = c.ItemSource().Where(e => Allowed(only, e.Path)).ToList();
+                int done = 0;
+                foreach (var e in items)
                 {
                     ct.ThrowIfCancellationRequested();
                     if (!clean) { r.Files += e.Files; r.Bytes += e.Bytes; continue; }
+                    if (c.Progress != null) c.Progress(done++, items.Count);
                     var part = c.ItemCleaner(e);
                     r.Files += part.Files;
                     r.Bytes += part.Bytes;

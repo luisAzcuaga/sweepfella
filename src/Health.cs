@@ -227,6 +227,9 @@ namespace Sweepfella
                     using (var k = services.OpenSubKey(name))
                     {
                         if (k == null) continue;
+                        // Windows already removed it and only waits for a restart to drop the key (as after a driver
+                        // package is deleted): nothing left to do, and deleting it again fails with error 1072.
+                        if (Int(k.GetValue("DeleteFlag")) != 0) continue;
                         string image = ResolveImage(k.GetValue("ImagePath") as string);
                         if (!IsMissing(image)) continue;
                         int type = Int(k.GetValue("Type")), start = Int(k.GetValue("Start"));

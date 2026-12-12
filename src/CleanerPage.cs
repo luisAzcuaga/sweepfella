@@ -332,6 +332,14 @@ namespace Sweepfella
                 syncing = false;
             }
             UpdateMark(n);
+            // Rows went away: the list can be left scrolled past its end, showing a blank gap. Scrolling up and back
+            // down by the same amount makes it clamp to what is there now.
+            int scrolled = GetScrollPos(list.Handle, 1 /* SB_VERT */);
+            if (scrolled > 0)
+            {
+                Native.SendMessage(list.Handle, 0x1014 /* LVM_SCROLL */, IntPtr.Zero, new IntPtr(-scrolled));
+                Native.SendMessage(list.Handle, 0x1014, IntPtr.Zero, new IntPtr(scrolled));
+            }
             if (busy) return;   // a run in progress fills the columns itself
             ShowTotals(n);
             n.Item.SubItems[ColState].Text = RowState(n);
@@ -538,16 +546,26 @@ namespace Sweepfella
         bool Confirm(List<Node> picked)
         {
             var cats = picked.Select(n => n.Category).ToList();
-            var sb = new StringBuilder(L.T("cleaner.confirm.header")).Append("\n\n");
-            foreach (var n in picked)
+            // What gets deleted and what only gets compacted are said apart: "files will be deleted" isn't true of a disk.
+            var sb = new StringBuilder();
+            foreach (bool compacting in new[] { false, true })
             {
-                sb.Append("•  ").Append(n.Category.Name);
-                var only = n.Selection();
-                if (only != null) sb.Append("  ").Append(L.T("cleaner.confirm.partial", only.Count, n.Listed.Count));
-                sb.Append('\n');
+                var group = picked.Where(n => n.Category.Compacts == compacting).ToList();
+                if (group.Count == 0) continue;
+                if (sb.Length > 0) sb.Append('\n');
+                sb.Append(L.T(compacting ? "cleaner.confirm.header_compact" : "cleaner.confirm.header")).Append("\n\n");
+                foreach (var n in group)
+                {
+                    sb.Append("•  ").Append(n.Category.Name);
+                    var only = n.Selection();
+                    if (only != null) sb.Append("  ").Append(L.T("cleaner.confirm.partial", only.Count, n.Listed.Count));
+                    sb.Append('\n');
+                }
             }
-            if (cats.All(lastScan.ContainsKey))
-                sb.Append('\n').Append(L.T("cleaner.confirm.estimate", Bytes.Format(cats.Sum(c => lastScan[c].Bytes)))).Append('\n');
+            long estimate = cats.All(lastScan.ContainsKey) ? cats.Sum(c => lastScan[c].Bytes) : -1;
+            bool partlyUnknown = cats.Any(c => c.Compacts && (!lastScan.ContainsKey(c) || lastScan[c].Bytes == 0));
+            if (estimate > 0) sb.Append('\n').Append(L.T("cleaner.confirm.estimate", Bytes.Format(estimate))).Append('\n');
+            if (partlyUnknown) sb.Append(estimate > 0 ? "" : "\n").Append(L.T("cleaner.confirm.compact_unknown")).Append('\n');
             if (cats.Any(c => c.IsRestorePoints))
             {
                 var newest = RestorePoints.Newest();
@@ -558,12 +576,15 @@ namespace Sweepfella
             var open = cats.Where(c => c.AppName != null && c.Processes.Any(IsRunning)).Select(c => c.AppName).Distinct().ToList();
             if (open.Count > 0)
                 sb.Append('\n').Append(L.T("cleaner.confirm.open", string.Join(", ", open))).Append('\n');
-            sb.Append('\n').Append(L.T("cleaner.confirm.footer"));
+            sb.Append('\n').Append(L.T(cats.All(c => c.Compacts) ? "cleaner.confirm.footer_compact" : "cleaner.confirm.footer"));
             var warnings = cats.Where(c => c.Warning != null).Select(c => c.Name + ": " + c.Warning).ToList();
             if (warnings.Count > 0) return Ui.ConfirmWithWarning(this, L.T("cleaner.confirm.title"), sb.ToString(), string.Join("\n\n", warnings));
             return MessageBox.Show(this, sb.ToString(), L.T("cleaner.confirm.title"), MessageBoxButtons.YesNo,
                                    MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
         }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern int GetScrollPos(IntPtr window, int bar);
 
         static bool IsRunning(string processName)
         {
@@ -600,6 +621,12 @@ namespace Sweepfella
                 status.Text = L.T(doClean ? "cleaner.status.cleaning" : "cleaner.status.analyzing", cat.Name);
                 item.EnsureVisible();
 
+                // Categories cleaned item by item (drivers, virtual disks) take seconds each: say how far along it is.
+                cat.Progress = !doClean ? null : (Action<int, int>)((done, count) =>
+                {
+                    if (count < 2 || IsDisposed) return;
+                    BeginInvoke((Action)(() => item.SubItems[ColState].Text = L.T("cleaner.state.cleaning_of", done + 1, count)));
+                });
                 Result r;
                 try
                 {

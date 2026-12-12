@@ -73,6 +73,7 @@ namespace Sweepfella
         public static List<Family> OldVersions()
         {
             var published = PublishedNames();
+            var used = InUse();
             var found = new List<Family>();
             var groups = Env.SubDirs(Repository).Select(d => new DirectoryInfo(d))
                 .Where(d => d.Name.IndexOf(".inf_", StringComparison.OrdinalIgnoreCase) > 0)
@@ -80,13 +81,50 @@ namespace Sweepfella
                 .Where(g => g.Count() > 1);
             foreach (var g in groups)
             {
-                var older = g.OrderByDescending(d => d.CreationTimeUtc).Skip(1).Where(d => published.ContainsKey(d.FullName)).ToList();
+                var older = g.OrderByDescending(d => d.CreationTimeUtc).Skip(1)
+                    .Where(d => published.ContainsKey(d.FullName) && !used.Contains(published[d.FullName])).ToList();
                 if (older.Count == 0) continue;
                 var family = new Family { Inf = g.Key.ToLowerInvariant(), Bytes = older.Sum(d => SizeOf(d)) };
                 family.Older.AddRange(older.Select(d => d.FullName));
                 found.Add(family);
             }
             return found.OrderByDescending(f => f.Bytes).ToList();
+        }
+
+        /// <summary>
+        /// Published names of the packages some installed device runs on, as each device's driver key records
+        /// (InfPath). "Older" goes by date, but the older package can be the one in use: a device may never have
+        /// moved to the newer one, or two different packages share a file name. Windows wouldn't delete those anyway.
+        /// </summary>
+        static HashSet<string> InUse()
+        {
+            var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using (var classes = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class"))
+            {
+                if (classes == null) return used;
+                foreach (var cls in classes.GetSubKeyNames())
+                    try
+                    {
+                        using (var c = classes.OpenSubKey(cls))
+                        {
+                            if (c == null) continue;
+                            foreach (var instance in c.GetSubKeyNames())
+                                try
+                                {
+                                    using (var k = c.OpenSubKey(instance))
+                                    {
+                                        string inf = k == null ? null : k.GetValue("InfPath") as string;
+                                        if (!string.IsNullOrEmpty(inf)) used.Add(inf);
+                                    }
+                                }
+                                catch (System.Security.SecurityException) { }   // "Properties" keys are closed even to administrators
+                                catch (UnauthorizedAccessException) { }
+                        }
+                    }
+                    catch (System.Security.SecurityException) { }
+                    catch (UnauthorizedAccessException) { }
+            }
+            return used;
         }
 
         // ---- As a Cleanup category ----

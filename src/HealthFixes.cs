@@ -157,7 +157,9 @@ namespace Sweepfella
             string backup = NewBackup("service", name, ".reg");
             ExportKey(@"HKLM\" + keyPath, backup);
             string output;
-            if (RunTool("sc.exe", "delete \"" + name + "\"", out output) != 0) { Discard(backup); throw new InvalidOperationException(output.Trim()); }
+            int exit = RunTool("sc.exe", "delete \"" + name + "\"", out output);
+            if (exit == 1072) return new FixResult { Backup = backup, Done = 1, RestartNeeded = true };   // already marked for deletion: it goes at the next restart
+            if (exit != 0) { Discard(backup); throw new InvalidOperationException(output.Trim()); }
             return new FixResult { Backup = backup, Done = 1 };
         }
 
