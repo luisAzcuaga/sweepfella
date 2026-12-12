@@ -9,7 +9,7 @@ using Microsoft.Win32;
 
 namespace Sweepfella
 {
-    public enum HealthActionKind { DeleteTask, DeleteService, DeleteShellExtension, DeleteStartupSwitches, DisableStartup, Open, Copy }
+    public enum HealthActionKind { DeleteTask, DeleteService, DeleteShellExtension, DeleteStartupSwitches, DisableStartup, RemoveDriver, ManualService, Open, ShowProgram }
 
     /// <summary>A remembered on/off switch for a startup entry: a value under Explorer\StartupApproved\&lt;Key&gt;.</summary>
     public sealed class StartupSwitch
@@ -35,6 +35,13 @@ namespace Sweepfella
         public bool CanDisable { get { return Switch != null || TaskPath != null || AppKey != null; } }
     }
 
+    /// <summary>One selectable item of an action made of several.</summary>
+    public sealed class HealthPart
+    {
+        public string Name, Info;
+        public bool CanAct = true;
+    }
+
     /// <summary>What the Health tab can do about a finding: a fix that can be undone, or a shortcut to the right tool.</summary>
     public sealed class HealthAction
     {
@@ -44,15 +51,18 @@ namespace Sweepfella
         public string Arguments;
         public readonly List<StartupSwitch> Switches = new List<StartupSwitch>();
         public readonly List<StartupEntry> Entries = new List<StartupEntry>();
-        public bool IsFix { get { return Kind != HealthActionKind.Open && Kind != HealthActionKind.Copy; } }
+        public readonly List<HealthPart> Parts = new List<HealthPart>();   // same order as the list they describe
+        /// <summary>Removing a driver can't be undone and has no backup: the confirmation says so in red.</summary>
+        public bool Irreversible { get { return Kind == HealthActionKind.RemoveDriver; } }
+        public bool IsFix { get { return Kind != HealthActionKind.Open && Kind != HealthActionKind.ShowProgram; } }
 
         // Parts: a finding made of several items lets the user pick which ones to act on.
-        public int PartCount { get { return Kind == HealthActionKind.DeleteStartupSwitches ? Switches.Count : Kind == HealthActionKind.DisableStartup ? Entries.Count : 0; } }
-        public string PartName(int i) { return Kind == HealthActionKind.DeleteStartupSwitches ? Switches[i].Name : Entries[i].Name; }
-        public string PartInfo(int i) { return Kind == HealthActionKind.DeleteStartupSwitches ? Switches[i].Where : Entries[i].Info; }
-        public bool PartCanAct(int i) { return Kind == HealthActionKind.DeleteStartupSwitches || Entries[i].CanDisable; }
+        public int PartCount { get { return Parts.Count; } }
+        public string PartName(int i) { return Parts[i].Name; }
+        public string PartInfo(int i) { return Parts[i].Info; }
+        public bool PartCanAct(int i) { return Parts[i].CanAct; }
         /// <summary>Leftovers start out selected; switching off something that works is opt-in.</summary>
-        public bool PickedByDefault { get { return Kind == HealthActionKind.DeleteStartupSwitches; } }
+        public bool PickedByDefault { get { return Kind != HealthActionKind.DisableStartup; } }
     }
 
     public sealed class FixResult
@@ -60,6 +70,8 @@ namespace Sweepfella
         public string Backup;     // file written before changing anything, or null when the change needs none
         public int Done;
         public int NeedAdmin;     // parts skipped because they need administrator rights
+        public long Freed;        // bytes no longer on disk
+        public bool RestartNeeded;
     }
 
     /// <summary>
@@ -88,6 +100,8 @@ namespace Sweepfella
                 case HealthActionKind.DeleteShellExtension: return DeleteShellExtension(action.Target);
                 case HealthActionKind.DeleteStartupSwitches: return DeleteSwitches(action.Switches.Where((s, i) => picked(i)).ToList());
                 case HealthActionKind.DisableStartup: return Disable(action.Entries.Where((e, i) => picked(i) && e.CanDisable).ToList());
+                case HealthActionKind.RemoveDriver: return RemoveDriver(action.Target);
+                case HealthActionKind.ManualService: return ManualService(action.Target);
             }
             throw new InvalidOperationException();
         }
@@ -106,6 +120,30 @@ namespace Sweepfella
             File.WriteAllText(backup, xml, Encoding.Unicode);
             try { folder.DeleteTask(name, 0); }
             catch (Exception) { Discard(backup); throw; }
+            return new FixResult { Backup = backup, Done = 1 };
+        }
+
+        /// <summary>
+        /// Stops a service from starting with Windows by setting it to Manual: it still starts if something asks
+        /// for it. How it started before is saved as a .reg file that puts it back.
+        /// </summary>
+        static FixResult ManualService(string name)
+        {
+            string keyPath = HealthScanner.ServicesPath + "\\" + name;
+            object delayed;
+            using (var k = Registry.LocalMachine.OpenSubKey(keyPath))
+            {
+                if (k == null || Convert.ToInt32(k.GetValue("Start") ?? 3) != 2) throw new InvalidOperationException(L.T("health.fix.changed"));
+                delayed = k.GetValue("DelayedAutostart");
+            }
+            RequireAdmin();
+            string backup = NewBackup("service-start", name, ".reg");
+            var reg = new StringBuilder("Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\").Append(keyPath).Append("]\r\n\"Start\"=dword:00000002\r\n");
+            if (delayed is int) reg.Append("\"DelayedAutostart\"=dword:").Append(((int)delayed).ToString("x8")).Append("\r\n");
+            try { File.WriteAllText(backup, reg.ToString(), Encoding.Unicode); }
+            catch (IOException ex) { throw new InvalidOperationException(L.T("health.fix.backup_failed", ex.Message)); }
+            string output;
+            if (RunTool("sc.exe", "config \"" + name + "\" start= demand", out output) != 0) { Discard(backup); throw new InvalidOperationException(output.Trim()); }
             return new FixResult { Backup = backup, Done = 1 };
         }
 
@@ -227,6 +265,50 @@ namespace Sweepfella
             folder.GetTask(path.Substring(slash + 1)).Enabled = enabled;
         }
 
+        // ---- Drivers: no backup and no way back, like uninstalling a program ----
+
+        /// <summary>
+        /// Removes a driver no installed program owns: its virtual devices, its driver packages (pnputil), its service
+        /// and its file. A file Windows still has loaded is deleted at the next restart.
+        /// </summary>
+        static FixResult RemoveDriver(string name)
+        {
+            var driver = HealthScanner.OrphanDriver(name);
+            if (driver == null) throw new InvalidOperationException(L.T("health.fix.changed"));
+            RequireAdmin();
+            var result = new FixResult { Done = 1 };
+            string output;
+            foreach (var device in driver.Devices) RunTool("pnputil.exe", "/remove-device \"" + device + "\"", out output);
+            foreach (var inf in driver.Packages.Keys) RunTool("pnputil.exe", "/delete-driver " + inf + " /uninstall /force", out output);
+            foreach (var folder in driver.Packages.Values)
+                if (folder != null && !Directory.Exists(folder.Path)) result.Freed += folder.Bytes;
+
+            using (var k = Registry.LocalMachine.OpenSubKey(HealthScanner.ServicesPath + "\\" + name))
+                if (k != null)
+                {
+                    RunTool("sc.exe", "stop \"" + name + "\"", out output);
+                    if (RunTool("sc.exe", "delete \"" + name + "\"", out output) != 0) throw new InvalidOperationException(output.Trim());
+                }
+            // The file itself, unless it lived in a driver package that is already gone.
+            if (File.Exists(driver.Image))
+            {
+                long size = new FileInfo(driver.Image).Length;
+                try { File.Delete(driver.Image); result.Freed += size; }
+                catch (IOException) { result.RestartNeeded = DeleteAtRestart(driver.Image); }
+                catch (UnauthorizedAccessException) { result.RestartNeeded = DeleteAtRestart(driver.Image); }
+            }
+            if (result.Freed > 0) Stats.Add(result.Freed);
+            return result;
+        }
+
+        static bool DeleteAtRestart(string file)
+        {
+            return MoveFileEx(file, null, 0x4);   // MOVEFILE_DELAY_UNTIL_REBOOT
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        static extern bool MoveFileEx(string existing, string replacement, int flags);
+
         static void RequireAdmin()
         {
             if (!Elevation.IsAdmin()) throw new UnauthorizedAccessException();
@@ -261,7 +343,7 @@ namespace Sweepfella
             }
         }
 
-        static int RunTool(string file, string arguments, out string output)
+        internal static int RunTool(string file, string arguments, out string output)
         {
             var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, file), arguments)
             {

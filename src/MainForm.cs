@@ -91,7 +91,8 @@ namespace Sweepfella
             programs = new ProgramsPage();
             leftovers = new LeftoversPage(isAdmin);
             repairs = new RepairsPage();
-            health = new HealthPage();
+            health = new HealthPage(isAdmin);
+            health.ShowProgram += path => { pages.SelectedIndex = 1; programs.Select(path); };
             pages.AddPage(L.T("main.tab.cleanup"), cleaner);
             pages.AddPage(L.T("main.tab.programs"), programs);
             pages.AddPage(L.T("main.tab.leftovers"), leftovers);

@@ -18,8 +18,13 @@ namespace Sweepfella
         readonly RichTextBox details = new RichTextBox { Dock = DockStyle.Fill, ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = Theme.Surface, DetectUrls = false };
         readonly SplitContainer split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal };
         readonly Label status = new Label { AutoSize = true, Anchor = AnchorStyles.Left, Text = L.T("health.checking") };
+        readonly LinkLabel webSearch = new LinkLabel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(0, 4, 0, 2), Visible = false };
         readonly Button check;
         readonly Button act;
+        /// <summary>Asks for a program (by its registry path) to be shown in the Programs tab.</summary>
+        public event Action<string> ShowProgram;
+
+        readonly bool isAdmin;   // without it the tab is read-only: everything is reported, nothing can be ticked or fixed
         bool busy;
 
         /// <summary>A finding's row. One made of several parts expands into a row per part, each with its own checkbox.</summary>
@@ -61,8 +66,9 @@ namespace Sweepfella
         readonly List<Node> nodes = new List<Node>();
         readonly HashSet<string> expanded = new HashSet<string>();   // findings left expanded, kept across re-checks
 
-        public HealthPage()
+        public HealthPage(bool isAdmin)
         {
+            this.isAdmin = isAdmin;
             Dock = DockStyle.Fill;
             list.Columns.Add(L.T("health.col.check"), 300);
             list.Columns.Add(L.T("health.col.status"), 90);
@@ -91,6 +97,17 @@ namespace Sweepfella
             details.Text = L.T("health.details.hint");
             split.Panel1.Controls.Add(list);
             split.Panel2.Controls.Add(details);
+            split.Panel2.Controls.Add(webSearch);
+            webSearch.LinkClicked += (s, e) =>
+            {
+                string term = SearchTerm();
+                if (term == null) return;
+                var f = SelectedNode().Finding;
+                string hint = f.Id.StartsWith("driver") ? "driver" : f.Id == "task_missing" ? "scheduled task"
+                            : f.Id.StartsWith("service") ? "service" : f.Id.StartsWith("startup") ? "startup" : "";
+                try { using (System.Diagnostics.Process.Start("https://duckduckgo.com/?q=" + Uri.EscapeDataString(("\"" + term + "\" " + hint).Trim()))) { } }
+                catch (System.ComponentModel.Win32Exception) { }
+            };
             split.Panel2.Padding = new Padding(4, 8, 4, 0);
 
             var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(8) };
@@ -126,7 +143,7 @@ namespace Sweepfella
             finally
             {
                 busy = false;
-                check.Enabled = act.Enabled = true;
+                check.Enabled = true;
             }
             if (IsDisposed) return;
             Fill(findings);
@@ -148,7 +165,9 @@ namespace Sweepfella
             {
                 var n = new Node { Finding = f, Order = nodes.Count };
                 n.Picked = Enumerable.Range(0, n.Parts).Select(i => f.Action.PickedByDefault && f.Action.PartCanAct(i)).ToArray();
-                string name = L.T("health." + f.Id + ".name") + (f.Subject != null ? ": " + f.Subject : "");
+                // A check named like its area ("Starts with Windows") would only repeat the heading on every row.
+                string check = L.T("health." + f.Id + ".name");
+                string name = f.Subject == null ? check : check == L.T("health.area." + f.Area) ? f.Subject : check + ": " + f.Subject;
                 var item = new ListViewItem(name, groups[f.Area]) { Tag = n, UseItemStyleForSubItems = false, ImageIndex = n.Parts > 0 ? TreeListView.Collapsed : TreeListView.NoArrow };
                 var state = item.SubItems.Add(L.T("health.status." + f.Status.ToString().ToLowerInvariant()));
                 item.SubItems.Add(f.Found);
@@ -192,12 +211,17 @@ namespace Sweepfella
                         Tag = new Part { Node = n, Index = i }, IndentCount = 1, ImageIndex = TreeListView.NoArrow, UseItemStyleForSubItems = false,
                     };
                     item.SubItems.Add("");
-                    item.SubItems.Add(can ? n.Action.PartInfo(i) : n.Action.PartInfo(i) + "  —  " + L.T("health.part.not_here")).ForeColor = Theme.Subtle;
+                    item.SubItems.Add(n.Action.PartInfo(i)).ForeColor = Theme.Subtle;
                     if (!can) item.ForeColor = Theme.Subtle;
                     list.Items.Add(item);
                     n.Children.Add(item);
                 }
             list.Sort();
+            if (n.Children.Count > 0)
+            {
+                n.Children[Math.Min(n.Children.Count, 8) - 1].EnsureVisible();   // bring the first parts into view...
+                n.Item.EnsureVisible();                                          // ...without losing the finding itself
+            }
             UpdateMarks(n);
             list.EndUpdate();
             UpdateAction();
@@ -206,6 +230,12 @@ namespace Sweepfella
         /// <summary>Shows each checkbox as it should be: none for rows with nothing to choose, mixed for a partly selected finding.</summary>
         void UpdateMarks(Node n)
         {
+            if (!isAdmin)
+            {
+                list.HideCheckBox(n.Item);
+                foreach (var child in n.Children) list.HideCheckBox(child);
+                return;
+            }
             if (n.Parts == 0 || n.Actionable == 0) list.HideCheckBox(n.Item);
             else
             {
@@ -224,7 +254,7 @@ namespace Sweepfella
         /// <summary>A click or Space on a checkbox: a part flips; a finding selects all its parts, or none if all were selected.</summary>
         void ToggleCheck(ListViewItem item)
         {
-            if (busy) return;
+            if (busy || !isAdmin) return;
             var part = item.Tag as Part;
             var n = part != null ? part.Node : item.Tag as Node;
             if (n == null || n.Actionable == 0) return;
@@ -242,6 +272,28 @@ namespace Sweepfella
             UpdateAction();
         }
 
+        /// <summary>
+        /// What to look up for the selected row: the part's own name (a driver's .inf, a startup item) or the finding's
+        /// subject (a task, a driver, a program). Findings about the PC as a whole have nothing to search for.
+        /// </summary>
+        string SearchTerm()
+        {
+            if (list.SelectedItems.Count == 0) return null;
+            var part = list.SelectedItems[0].Tag as Part;
+            if (part != null) return part.Node.Action.PartName(part.Index);
+            var f = ((Node)list.SelectedItems[0].Tag).Finding;
+            if (f.Subject == null || f.Area == "basics") return null;
+            // A task's name is the last part of its path; a COM class id means nothing to a search engine.
+            string term = f.Id == "task_missing" ? f.Subject.Substring(f.Subject.LastIndexOf('\\') + 1) : f.Subject;
+            return term.StartsWith("{") ? null : term;
+        }
+
+        /// <summary>The findings whose ticked parts go together with this one's: those offering the same kind of action.</summary>
+        IEnumerable<Node> Peers(Node n)
+        {
+            return nodes.Where(p => p.Action != null && p.Action.PartCount > 0 && p.Action.Kind == n.Action.Kind);
+        }
+
         Node SelectedNode()
         {
             if (list.SelectedItems.Count == 0) return null;
@@ -256,7 +308,10 @@ namespace Sweepfella
             var action = n == null ? null : n.Action;
             act.Visible = action != null && (action.PartCount == 0 || n.Actionable > 0);
             if (action == null) return;
-            act.Text = L.T("health.action." + action.Label) + (action.PartCount > 0 ? "  (" + n.PickedParts.Count + ")" : "");
+            bool locked = action.IsFix && !isAdmin;   // shortcuts to Windows tools need no rights
+            act.Enabled = !busy && !locked;
+            act.Text = L.T("health.action." + action.Label).TrimEnd('…')
+                     + (locked ? "  ·  " + L.T("common.requires_admin") : action.PartCount > 0 ? "…  (" + Peers(n).Sum(p => p.PickedParts.Count) + ")" : action.IsFix ? "…" : "");
         }
 
         static string Key(HealthFinding f) { return f.Id + "|" + f.Subject; }
@@ -265,6 +320,9 @@ namespace Sweepfella
         {
             details.Clear();
             UpdateAction();
+            string term = SearchTerm();
+            webSearch.Visible = term != null;
+            if (term != null) webSearch.Text = L.T("leftovers.search_web", term);
             if (SelectedNode() == null)
             {
                 details.Text = L.T("health.details.hint");
@@ -276,7 +334,7 @@ namespace Sweepfella
             RichText.Append(details, L.T("health.status." + f.Status.ToString().ToLowerInvariant()) + "\n\n", null, statusColor);
             RichText.Section(details, L.T("health.details.what"), L.T("health." + f.Id + ".about"), null);
             RichText.Section(details, L.T("health.details.found"), f.Found, f.Status == HealthStatus.Ok ? (Color?)null : Theme.Warning);
-            RichText.Section(details, L.T("health.details.next"), L.T(f.Status == HealthStatus.Ok ? "health.next.ok" : "health." + f.Id + ".next"), null);
+            RichText.Section(details, L.T("health.details.next"), f.Advice ?? L.T(f.Status == HealthStatus.Ok ? "health.next.ok" : "health." + f.Id + ".next"), null);
             if (f.Details.Count > 0) RichText.Section(details, L.T("health.details.more"), string.Join("\n", f.Details), Theme.Subtle);
             details.SelectionStart = 0;
             details.ScrollToCaret();
@@ -287,42 +345,63 @@ namespace Sweepfella
         async Task ActAsync()
         {
             var n = SelectedNode();
-            if (busy || n == null || n.Action == null) return;
+            if (busy || n == null || n.Action == null || (n.Action.IsFix && !isAdmin)) return;
             var f = n.Finding;
             var action = n.Action;
             string name = L.T("health." + f.Id + ".name") + (f.Subject != null ? ": " + f.Subject : "");
 
+            if (action.Kind == HealthActionKind.ShowProgram)
+            {
+                if (ShowProgram != null) ShowProgram(action.Target);
+                return;
+            }
             if (action.Kind == HealthActionKind.Open)
             {
                 try { using (System.Diagnostics.Process.Start(action.Target, action.Arguments)) { } }
                 catch (System.ComponentModel.Win32Exception) { }
                 return;
             }
-            if (action.Kind == HealthActionKind.Copy)
-            {
-                Clipboard.SetText(action.Target);
-                status.Text = L.T("health.fix.copied");
-                return;
-            }
-
-            List<int> parts = null;
+            // Ticks count wherever they are: every finding of this kind with something ticked is acted on together.
+            var work = new List<KeyValuePair<HealthAction, List<int>>>();
             string subject = f.Subject ?? "";
             if (action.PartCount > 0)
             {
-                parts = n.PickedParts;
-                if (parts.Count == 0)
+                foreach (var peer in Peers(n))
+                    if (peer.PickedParts.Count > 0) work.Add(new KeyValuePair<HealthAction, List<int>>(peer.Action, peer.PickedParts));
+                if (work.Count == 0)
                 {
                     SetExpanded(n, true);   // show what there is to choose from
                     status.Text = L.T("health.fix.pick_first");
                     return;
                 }
-                subject = string.Join("\n", parts.Take(15).Select(i => "•  " + action.PartName(i))) + (parts.Count > 15 ? "\n…" : "");
+                var names = work.SelectMany(w => w.Value.Select(i => w.Key.PartName(i))).ToList();
+                subject = string.Join("\n", names.Take(15).Select(x => "•  " + x)) + (names.Count > 15 ? "\n…" : "");
+                if (work.Count > 1 || work[0].Key != action) name = L.T("health." + f.Id + ".name");
             }
-            if (MessageBox.Show(this, L.T("health.fix.confirm." + action.Label, subject, HealthFixer.BackupFolder), name,
-                                MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            else work.Add(new KeyValuePair<HealthAction, List<int>>(action, null));
+            string question = L.T("health.fix.confirm." + action.Label, subject, HealthFixer.BackupFolder);
+            if (action.Irreversible ? !Ui.ConfirmWithWarning(this, name, question, L.T("health.fix.irreversible"))
+                : MessageBox.Show(this, question, name, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
 
-            FixResult result;
-            try { result = await Task.Run(() => HealthFixer.Apply(action, parts)); }
+            var result = new FixResult();
+            try
+            {
+                await Task.Run(() =>
+                {
+                    foreach (var w in work)
+                    {
+                        FixResult r;
+                        try { r = HealthFixer.Apply(w.Key, w.Value); }
+                        catch (UnauthorizedAccessException) { result.NeedAdmin += w.Value == null ? 1 : w.Value.Count; continue; }
+                        result.Done += r.Done;
+                        result.NeedAdmin += r.NeedAdmin;
+                        result.Freed += r.Freed;
+                        result.RestartNeeded |= r.RestartNeeded;
+                        result.Backup = r.Backup ?? result.Backup;
+                    }
+                    if (result.Done == 0 && result.NeedAdmin > 0) throw new UnauthorizedAccessException();
+                });
+            }
             catch (Exception ex)
             {
                 bool needsAdmin = ex is UnauthorizedAccessException || ex is System.Security.SecurityException;
@@ -333,7 +412,9 @@ namespace Sweepfella
             if (IsDisposed) return;
             await ScanAsync();
             if (IsDisposed) return;
-            string done = L.T(action.Kind == HealthActionKind.DisableStartup ? "health.fix.disabled" : "health.fix.done", result.Done);
+            string done = L.T(action.Kind == HealthActionKind.DisableStartup ? "health.fix.disabled" : action.Kind == HealthActionKind.ManualService ? "health.fix.manual" : "health.fix.done", result.Done);
+            if (result.Freed > 0) done += " " + L.T("health.fix.freed", Bytes.Format(result.Freed));
+            if (result.RestartNeeded) done += " " + L.T("health.fix.restart");
             if (result.Backup != null) done += " " + L.T("health.fix.backup", result.Backup);
             if (result.NeedAdmin > 0) done += " " + L.T("health.fix.some_need_admin", result.NeedAdmin);
             status.Text = done;

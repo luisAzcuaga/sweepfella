@@ -25,6 +25,14 @@ namespace Sweepfella
         public readonly List<string> Dirs = new List<string>();          // contents are emptied, the folder itself is kept
         public readonly List<string> EmptyDirs = new List<string>();     // deleted only if already empty, contents never touched
         public readonly List<string[]> Patterns = new List<string[]>();  // { folder, pattern }, top level only
+        public Func<List<Entry>> ItemSource;   // things that aren't files to delete (old driver versions, virtual disks), listed by custom logic
+        public Func<Entry, Result> ItemCleaner; // deals with one of them; Bytes is what it really freed
+        public bool UnknownSize;               // what cleaning frees is only known afterwards
+        public string Unavailable;             // why it can't be cleaned from here (shown as its Status); null when it can
+        public string UnavailableWhy;          // the longer explanation, added to the description
+        public string Warning;                 // shown in red when confirming: what can't be undone or what it interrupts
+        /// <summary>No size to show before cleaning.</summary>
+        public bool SizeUnknown { get { return IsRestorePoints || UnknownSize; } }
         public Func<IEnumerable<string>> FileSource;  // files found by custom logic (e.g. older Sweepfella versions)
         public Action<string> AfterDelete;            // called with each file deleted from FileSource
 
@@ -165,6 +173,22 @@ namespace Sweepfella
                 Description = L.T("cat.restore_points.desc"),
             });
 
+            // Both need care, so never on by default: one can't be undone, the other closes every Linux session.
+            list.Add(new Category
+            {
+                Id = "old_drivers", Group = system, Name = L.T("cat.old_drivers.name"), RequiresAdmin = true,
+                Description = L.T("cat.old_drivers.desc"), Warning = L.T("cat.old_drivers.warning"),
+                ItemSource = DriverStore.Items, ItemCleaner = DriverStore.Clean,
+            });
+
+            list.Add(new Category
+            {
+                Id = "virtual_disks", Group = system, Name = L.T("cat.virtual_disks.name"), RequiresAdmin = true, UnknownSize = true,
+                Description = L.T("cat.virtual_disks.desc"), Warning = L.T("cat.virtual_disks.warning"),
+                Unavailable = VirtualDisks.RunningFromWsl ? L.T("cat.virtual_disks.from_wsl") : null, UnavailableWhy = L.T("cat.virtual_disks.from_wsl_why"),
+                ItemSource = VirtualDisks.Items, ItemCleaner = VirtualDisks.Clean,
+            });
+
             AddChromium(list, "Google Chrome", "chrome", Env.Combine(local, "Google", "Chrome", "User Data"));
             AddChromium(list, "Microsoft Edge", "msedge", Env.Combine(local, "Microsoft", "Edge", "User Data"));
             AddChromium(list, "Brave", "brave", Env.Combine(local, "BraveSoftware", "Brave-Browser", "User Data"));
@@ -251,6 +275,19 @@ namespace Sweepfella
                 RestorePointItems(c, clean, c.UsesAgeFilter ? cutoffUtc : DateTime.MinValue, only, r, ct);
                 return r;
             }
+            if (c.ItemSource != null)
+            {
+                foreach (var e in c.ItemSource().Where(e => Allowed(only, e.Path)))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!clean) { r.Files += e.Files; r.Bytes += e.Bytes; continue; }
+                    var part = c.ItemCleaner(e);
+                    r.Files += part.Files;
+                    r.Bytes += part.Bytes;
+                    r.Failed += part.Failed;
+                }
+                return r;
+            }
             Visit(c, clean, cutoffUtc, only, ct, (e, part) =>
             {
                 r.Files += part.Files;
@@ -271,6 +308,7 @@ namespace Sweepfella
                 c.SizeUpTo = list.Count > 0 ? RestorePoints.StorageUsed() : 0;
                 return list;   // oldest first, like Windows lists them
             }
+            else if (c.ItemSource != null) return c.ItemSource();   // already in the order that makes sense for them
             else Visit(c, false, cutoffUtc, null, ct, (e, part) => { if (e != null) list.Add(e); });
             return list.OrderByDescending(e => e.Bytes).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase).ToList();
         }

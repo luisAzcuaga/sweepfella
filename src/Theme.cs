@@ -66,6 +66,7 @@ namespace Sweepfella
         public static Color Accent { get { return Pick(Color.FromArgb(0, 103, 192), Color.FromArgb(96, 170, 255)); } }
         public static Color Link { get { return Pick(Color.FromArgb(0, 102, 204), Color.FromArgb(110, 175, 255)); } }
         public static Color Warning { get { return Pick(Color.FromArgb(176, 96, 0), Color.FromArgb(255, 178, 80)); } }
+        public static Color Danger { get { return Pick(Color.FromArgb(196, 43, 28), Color.FromArgb(255, 110, 100)); } }
         public static Color AdminBanner { get { return Pick(Color.FromArgb(255, 244, 206), Color.FromArgb(70, 58, 24)); } }
         public static Color UpdateBanner { get { return Pick(Color.FromArgb(222, 236, 255), Color.FromArgb(28, 50, 82)); } }
 

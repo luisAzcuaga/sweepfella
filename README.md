@@ -13,6 +13,9 @@ AMD, NVIDIA and Intel driver installers leave in `C:\AMD`, `C:\NVIDIA` and `C:\I
 the Windows SDK installer drops in the drive root by mistake. As administrator it can also delete old System Restore
 points, always keeping the newest one (off by default; Windows doesn't report a restore point's size, so Sweepfella
 shows the most it could free and measures what was actually freed afterwards).
+Also as administrator: Windows' servicing logs and, off by default, older versions of drivers in the driver store
+(Windows refuses to delete one a device still uses) and compacting WSL and Docker disks, which shuts WSL down and gives
+back the space freed inside Linux. The last two warn in red before doing anything.
 **All**, **None** and **Recommended** above the list check categories in one click.
 Expand any category with its arrow to see exactly what it would delete (each Recycle Bin item, each file or folder) and
 uncheck what you want to keep. Analyze first, confirm, then clean. Temporary files from the last 24 hours are kept by default so running installers don't break.
@@ -89,14 +92,18 @@ From WSL:
 Looks for what makes a Windows installation feel older than it is, as general patterns rather than a list of known
 products: scheduled tasks, services, drivers and right-click extensions left behind by removed programs; everything
 that starts with the PC, grouped by maker; drivers, services, programs and components that fail again and again;
-shutdowns without warning; old driver versions, servicing logs and virtual disks that only grow; plus disk health,
-TRIM, free space and the power plan. Each result explains what it is and what to do.
+shutdowns without warning; plus disk health, TRIM, free space and the power plan. Each result explains what it is and what to do.
 
 Where the fix is safe and can be undone, a button does it: deleting a task, service or menu extension whose file is
 gone, removing leftover startup switches (each saved first as a `.reg` or `.xml` in `Sweepfella-backups` next to the
 exe), and turning startup entries off with the same switch Task Manager uses. Findings made of several items expand
-so you can tick only the ones to act on. Everything else opens the Windows tool
-where it is dealt with.
+so you can tick only the ones to act on. A driver no program owns can be removed
+too; that has no backup and no way back, and the confirmation says so in red. Everything else opens the Windows tool
+where it is dealt with. Without administrator rights the tab only reports.
+Repeated failures come with a diagnosis instead of a count: whether the device works now, the error a service gives and
+whose it is (one that fails on every start can be set to Manual, with a backup), whether a crash is in the program, in a
+driver or in an add-on placed next to it, and whether a component that doesn't answer belongs to a program or to
+Windows. When the culprit is an installed program, the button shows it in the Programs tab.
 
 **Health › Registry**
 Checks registry settings that malware is known to change: blocked Task Manager, Registry Editor or command prompt,

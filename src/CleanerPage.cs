@@ -163,7 +163,7 @@ namespace Sweepfella
                     list.Groups.Add(g);
                 }
                 bool locked = Locked(c);
-                n.Item = new ListViewItem(new[] { c.Name, "", "", locked ? L.T("common.requires_admin") : "" }, g)
+                n.Item = new ListViewItem(new[] { c.Name, "", "", locked ? LockReason(c) : "" }, g)
                 {
                     Tag = n,
                     Checked = !locked && WantedAtStart(c),
@@ -175,7 +175,10 @@ namespace Sweepfella
             populating = false;
         }
 
-        bool Locked(Category c) { return c.RequiresAdmin && !isAdmin; }
+        bool Locked(Category c) { return (c.RequiresAdmin && !isAdmin) || c.Unavailable != null; }
+
+        /// <summary>Why a locked category can't be cleaned, as its Status.</summary>
+        string LockReason(Category c) { return c.Unavailable ?? L.T("common.requires_admin"); }
 
         // ---- The last selection, remembered as differences from the defaults (so the defaults write nothing) ----
 
@@ -209,7 +212,7 @@ namespace Sweepfella
         }
 
         /// <summary>Restore points have no size until they're deleted (Windows doesn't report one).</summary>
-        static string SizeText(Category c, long bytes) { return c.IsRestorePoints ? "—" : Bytes.Format(bytes); }
+        static string SizeText(Category c, long bytes) { return c.SizeUnknown && bytes == 0 ? "—" : Bytes.Format(bytes); }
 
         // ---- Quick selection: all, none, or the categories checked at startup ----
 
@@ -302,7 +305,7 @@ namespace Sweepfella
                 RemoveChildren(n);
                 foreach (var e in n.Expanded ? entries : new List<Entry>())
                 {
-                    var item = new ListViewItem(new[] { e.Name, cat.IsRestorePoints ? "" : e.Files.ToString("N0"), SizeText(cat, e.Bytes), Where(e) }, n.Item.Group)
+                    var item = new ListViewItem(new[] { e.Name, cat.SizeUnknown ? "" : e.Files.ToString("N0"), SizeText(cat, e.Bytes), Where(e) }, n.Item.Group)
                     {
                         Tag = new Child { Node = n, Entry = e, Order = n.Children.Count },
                         IndentCount = 1,
@@ -342,12 +345,12 @@ namespace Sweepfella
         /// <summary>A category's Status once it has been measured: whether it can be cleaned, and how much of it is selected.</summary>
         string RowState(Node n)
         {
-            if (Locked(n.Category)) return L.T("common.requires_admin");
+            if (Locked(n.Category)) return LockReason(n.Category);
             Result r;
             string selection = SelectionText(n);
             if (!lastScan.TryGetValue(n.Category, out r)) return selection;
             if (r.Files == 0) return L.T("cleaner.state.nothing");
-            string size = !n.Category.IsRestorePoints ? ""
+            string size = !n.Category.SizeUnknown || r.Bytes > 0 ? ""
                         : n.Category.SizeUpTo > 0 ? L.T("cleaner.state.size_up_to", Bytes.Format(n.Category.SizeUpTo))
                         : L.T("cleaner.state.size_unknown");
             var parts = new List<string>();
@@ -369,7 +372,7 @@ namespace Sweepfella
 
         string SelectionText(Node n)
         {
-            if (Locked(n.Category)) return L.T("common.requires_admin");
+            if (Locked(n.Category)) return LockReason(n.Category);
             var only = n.Item.Checked ? n.Selection() : null;
             return only == null ? "" : L.T("cleaner.state.selected", only.Count, n.Listed.Count);
         }
@@ -494,7 +497,7 @@ namespace Sweepfella
             if (node != null)
             {
                 var c = node.Category;
-                description.Text = c.Description + (Locked(c) ? " " + L.T("cleaner.needs_admin") : "");
+                description.Text = c.Description + (c.Unavailable != null ? " " + c.UnavailableWhy : Locked(c) ? " " + L.T("cleaner.needs_admin") : "");
                 return;
             }
             var entry = EntryOf(item);
@@ -556,6 +559,8 @@ namespace Sweepfella
             if (open.Count > 0)
                 sb.Append('\n').Append(L.T("cleaner.confirm.open", string.Join(", ", open))).Append('\n');
             sb.Append('\n').Append(L.T("cleaner.confirm.footer"));
+            var warnings = cats.Where(c => c.Warning != null).Select(c => c.Name + ": " + c.Warning).ToList();
+            if (warnings.Count > 0) return Ui.ConfirmWithWarning(this, L.T("cleaner.confirm.title"), sb.ToString(), string.Join("\n\n", warnings));
             return MessageBox.Show(this, sb.ToString(), L.T("cleaner.confirm.title"), MessageBoxButtons.YesNo,
                                    MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
         }

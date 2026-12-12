@@ -23,6 +23,7 @@ namespace Sweepfella
         public string Subject;       // what it's about when one check yields several findings (a task, a driver, a vendor)
         public string Found = "";
         public readonly List<string> Details = new List<string>();   // paths, dates, the items behind a count
+        public string Advice;        // what to do in this particular case, when the check could tell; otherwise the check's general advice
         public HealthAction Action;  // a fix or a shortcut to the right tool; null when there is nothing to offer
     }
 
@@ -34,7 +35,8 @@ namespace Sweepfella
     /// </summary>
     public static class HealthScanner
     {
-        public static readonly string[] Areas = { "remnants", "startup", "failures", "buildup", "basics" };
+        // Most serious first: the hardware's own state, then what keeps failing, then what can be tidied up.
+        public static readonly string[] Areas = { "basics", "failures", "remnants", "startup" };
 
         internal const string ServicesPath = @"SYSTEM\CurrentControlSet\Services";
         const string RunPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -43,11 +45,11 @@ namespace Sweepfella
         const string PackagesPath = @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
 
         const int RecentDays = 14, CrashDays = 30, ShutdownDays = 90;
-        const long OldDriversWorthNoting = 1L << 30, LogsWorthNoting = 500L << 20, DiskWorthNoting = 10L << 30;
 
         public static List<HealthFinding> Scan()
         {
             var all = new List<HealthFinding>();
+            installed = null;
             List<TaskInfo> tasks = null;
             try { tasks = ReadTasks(); }
             catch (Exception) { }   // Task Scheduler unavailable: the checks that need it say so
@@ -63,9 +65,6 @@ namespace Sweepfella
             Run(all, "service_fails", "failures", FailingServices);
             Run(all, "app_crashes", "failures", CrashingPrograms);
             Run(all, "com_timeouts", "failures", ComTimeouts);
-            Run(all, "old_drivers", "buildup", OldDriverVersions);
-            Run(all, "cbs_logs", "buildup", ServicingLogs);
-            Run(all, "virtual_disks", "buildup", VirtualDisks);
             Run(all, "free_space", "basics", FreeSpace);
             Run(all, "disks", "basics", Disks);
             Run(all, "power_plan", "basics", PowerPlan);
@@ -75,17 +74,56 @@ namespace Sweepfella
         /// <summary>For findings without a safe automatic fix: the Windows tool where it is dealt with.</summary>
         static readonly Dictionary<string, string[]> Tools = new Dictionary<string, string[]>
         {
-            { "driver_orphan", new[] { "devmgmt", "devmgmt.msc", "" } },
             { "driver_fails", new[] { "devmgmt", "devmgmt.msc", "" } },
             { "service_fails", new[] { "services", "services.msc", "" } },
             { "shutdowns", new[] { "reliability", "perfmon.exe", "/rel" } },
             { "app_crashes", new[] { "reliability", "perfmon.exe", "/rel" } },
             { "com_timeouts", new[] { "apps", "ms-settings:appsfeatures", "" } },
-            { "old_drivers", new[] { "cleanmgr", "cleanmgr.exe", "" } },
             { "power_plan", new[] { "power", "powercfg.cpl", "" } },
         };
 
         /// <summary>Runs one check. A check that finds nothing still gets a row, so the list shows what was looked at.</summary>
+        static List<InstalledProgram> installed;   // read once per scan, when a finding first needs its owner
+
+        /// <summary>
+        /// Points a finding at the installed program its file belongs to (the one installed in the folder the file is
+        /// in), so the button leads to it in the Programs tab instead of to a Windows tool. False if nobody owns it.
+        /// </summary>
+        static bool OfferOwner(HealthFinding f, string file)
+        {
+            if (string.IsNullOrEmpty(file) || !Path.IsPathRooted(file)) return false;
+            if (installed == null)
+            {
+                try { installed = ProgramRegistry.Read(); }
+                catch (Exception) { installed = new List<InstalledProgram>(); }
+            }
+            var owner = installed
+                .Where(p => !string.IsNullOrEmpty(p.InstallLocation) && p.InstallLocation.TrimEnd('\\').Length > 3
+                            && file.StartsWith(p.InstallLocation.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(p => p.InstallLocation.Length).FirstOrDefault();
+            if (owner == null) owner = OwnerByFolderName(file);
+            if (owner == null) return false;
+            f.Details.Add(L.T("health.detail.belongs_to", owner.Name));
+            f.Action = new HealthAction { Kind = HealthActionKind.ShowProgram, Label = "show_program", Target = owner.RegistryPath };
+            return true;
+        }
+
+        /// <summary>
+        /// For programs that don't record where they are installed (games from launchers): the one program whose name
+        /// contains the name of a folder the file is in ("…\common\Oblivion Remastered\…"). Short folder names say too
+        /// little, and a name several programs share says nothing.
+        /// </summary>
+        static InstalledProgram OwnerByFolderName(string file)
+        {
+            var folders = (Path.GetDirectoryName(file) ?? "").Split('\\').Where(part => part.Length >= 8).OrderByDescending(part => part.Length);
+            foreach (var folder in folders)
+            {
+                var named = installed.Where(p => (" " + p.Name + " ").IndexOf(" " + folder + " ", StringComparison.OrdinalIgnoreCase) >= 0).Take(2).ToList();
+                if (named.Count == 1) return named[0];
+            }
+            return null;
+        }
+
         static void Run(List<HealthFinding> all, string id, string area, Func<IEnumerable<HealthFinding>> check)
         {
             List<HealthFinding> found;
@@ -206,12 +244,66 @@ namespace Sweepfella
         /// </summary>
         static IEnumerable<HealthFinding> OrphanDrivers()
         {
+            foreach (var d in FindOrphanDrivers(null))
+            {
+                long bytes = d.Bytes;
+                var f = new HealthFinding
+                {
+                    Status = HealthStatus.Note, Subject = d.Name,
+                    Found = L.T("health.driver_orphan.found", d.Maker) + "  —  " + Bytes.Format(bytes),
+                    Action = new HealthAction { Kind = HealthActionKind.RemoveDriver, Label = "remove_driver", Target = d.Name },
+                };
+                f.Details.Add(d.Image);
+                if (!string.IsNullOrWhiteSpace(d.Description)) f.Details.Add(d.Description);
+                f.Details.Add(L.T("health.detail.file_date", File.GetLastWriteTime(d.Image).ToString("d MMM yyyy", L.Culture)));
+                f.Details.Add(L.T(d.Devices.Count > 0 ? "health.detail.virtual_device" : "health.detail.no_device"));
+                foreach (var kv in d.Packages)
+                    f.Details.Add(L.T("health.detail.package", kv.Key, kv.Value == null ? "" : Path.GetFileName(kv.Value.Path) + "  (" + Bytes.Format(kv.Value.Bytes) + ")"));
+                yield return f;
+            }
+        }
+
+        internal sealed class StoreFolder
+        {
+            public string Path;
+            public long Bytes;
+        }
+
+        internal sealed class OrphanDriverInfo
+        {
+            public string Name, Image, Maker, Description;
+            public List<string> Devices = new List<string>();
+            public readonly Dictionary<string, StoreFolder> Packages = new Dictionary<string, StoreFolder>(StringComparer.OrdinalIgnoreCase);   // oemNN.inf -> its store folder
+            /// <summary>The driver file plus its packages in the driver store (the file is often inside one of them).</summary>
+            public long Bytes
+            {
+                get
+                {
+                    long total = Packages.Values.Where(p => p != null).Sum(p => p.Bytes);
+                    bool inside = Packages.Values.Any(p => p != null && Image.StartsWith(p.Path + "\\", StringComparison.OrdinalIgnoreCase));
+                    try { if (!inside && File.Exists(Image)) total += new FileInfo(Image).Length; }
+                    catch (IOException) { }
+                    return total;
+                }
+            }
+        }
+
+        /// <summary>The orphan driver with this service name as it is right now, or null if it no longer qualifies.</summary>
+        internal static OrphanDriverInfo OrphanDriver(string name)
+        {
+            return FindOrphanDrivers(name).FirstOrDefault();
+        }
+
+        static IEnumerable<OrphanDriverInfo> FindOrphanDrivers(string only)
+        {
             var known = KnownSoftwareWords();
+            Dictionary<string, string> folders = null;   // oemNN.inf -> store folder, built when first needed
             using (var services = Registry.LocalMachine.OpenSubKey(ServicesPath))
             {
                 if (services == null) yield break;
                 foreach (var name in services.GetSubKeyNames())
                 {
+                    if (only != null && !name.Equals(only, StringComparison.OrdinalIgnoreCase)) continue;
                     using (var k = services.OpenSubKey(name))
                     {
                         if (k == null) continue;
@@ -224,7 +316,7 @@ namespace Sweepfella
                         bool legacy = owners.Length == 0;
                         if (!legacy && !owners.Any(o => o.StartsWith("oem", StringComparison.OrdinalIgnoreCase))) continue;   // ships with Windows
                         var devices = DevicesOf(k);
-                        if (!legacy && (devices.Count == 0 || devices.Any(d => !d.StartsWith(@"ROOT\", StringComparison.OrdinalIgnoreCase))))
+                        if (!legacy && (devices.Count == 0 || devices.Any(id => !id.StartsWith(@"ROOT\", StringComparison.OrdinalIgnoreCase))))
                             continue;   // a hardware driver: in use by a real device, or waiting for one to be plugged in
 
                         FileVersionInfo info;
@@ -242,16 +334,18 @@ namespace Sweepfella
                         clues.Add(provider);
                         if (Words(clues).Any(w => known.Any(k2 => LooksAlike(w, k2)))) continue;
 
-                        var f = new HealthFinding
+                        var d = new OrphanDriverInfo
                         {
-                            Status = HealthStatus.Note, Subject = name,
-                            Found = L.T("health.driver_orphan.found", genericCompany ? (provider ?? name) : company),
+                            Name = name, Image = image, Devices = devices, Description = info.FileDescription,
+                            Maker = genericCompany ? (provider ?? name) : company,
                         };
-                        f.Details.Add(image);
-                        if (!string.IsNullOrWhiteSpace(info.FileDescription)) f.Details.Add(info.FileDescription.Trim());
-                        f.Details.Add(L.T("health.detail.file_date", File.GetLastWriteTime(image).ToString("d", L.Culture)));
-                        f.Details.Add(L.T(devices.Count > 0 ? "health.detail.virtual_device" : "health.detail.no_device"));
-                        yield return f;
+                        if (folders == null) folders = DriverStore.PublishedNames().ToDictionary(kv => kv.Value, kv => kv.Key, StringComparer.OrdinalIgnoreCase);
+                        foreach (var inf in owners.Where(o => o.StartsWith("oem", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            string folder;
+                            d.Packages[inf] = folders.TryGetValue(inf, out folder) ? new StoreFolder { Path = folder, Bytes = DriverStore.SizeOf(new DirectoryInfo(folder)) } : null;
+                        }
+                        yield return d;
                     }
                 }
             }
@@ -401,7 +495,9 @@ namespace Sweepfella
                     {
                         if (name.Length == 0 || live.Contains(name)) continue;
                         orphans.Add(name + "   (" + prefix + ApprovedPath + "\\" + entry.Key + ")");
-                        action.Switches.Add(new StartupSwitch { Hive = hive, Key = entry.Key, Name = name });
+                        var sw = new StartupSwitch { Hive = hive, Key = entry.Key, Name = name };
+                        action.Switches.Add(sw);
+                        action.Parts.Add(new HealthPart { Name = name, Info = sw.Where });
                     }
                 }
             }
@@ -416,6 +512,7 @@ namespace Sweepfella
         sealed class StartupItem
         {
             public string Name, File, Source, Vendor;
+            public string About;   // what it says it is: the file's own description, or the service's
             public StartupSwitch Switch;
             public string TaskPath, AppKey;
         }
@@ -448,15 +545,24 @@ namespace Sweepfella
                 {
                     Status = g.Count() >= 3 ? HealthStatus.Note : HealthStatus.Ok,
                     Subject = g.OrderBy(i => VendorKey(i.Vendor) == g.Key ? 0 : 1).ThenBy(i => i.Vendor.Length).First().Vendor,
-                    Found = L.T(g.Count() == 1 ? "health.startup_vendor.one" : "health.startup_vendor.many", g.Count()) + ": " + string.Join(", ", g.Select(i => i.Name)),
+                    Found = L.T(g.Count() == 1 ? "health.startup_vendor.one" : "health.startup_vendor.many", g.Count()),
                 };
-                foreach (var i in g) f.Details.Add(i.Name + "  —  " + L.T("health.source." + i.Source) + (i.File != null ? "  —  " + i.File : ""));
+                foreach (var i in g) f.Details.Add(i.Name + "  —  " + Describe(i));
                 f.Action = new HealthAction { Kind = HealthActionKind.DisableStartup, Label = "disable_startup" };
                 f.Action.Entries.AddRange(g.Select(i => new StartupEntry
                 {
-                    Name = i.Name, Info = L.T("health.source." + i.Source) + (i.File != null ? "  —  " + i.File : ""),
+                    Name = i.Name, Info = Says(i) ? i.About : Capitalized(L.T("health.source." + i.Source)),   // the row stays short; the details pane has the rest
                     Source = i.Source, Switch = i.Switch, TaskPath = i.TaskPath, AppKey = i.AppKey,
                 }));
+                f.Action.Parts.AddRange(f.Action.Entries.Select(e => new HealthPart { Name = e.Name, Info = e.Info, CanAct = e.CanDisable }));
+                // Only services: there is nothing to switch off from here, so it isn't something to look at, just to know.
+                int switchable = f.Action.Entries.Count(e => e.CanDisable);
+                if (switchable > 0 && g.Count() > 1) f.Found += "  ·  " + L.T("health.startup_vendor.switchable", switchable);
+                if (switchable == 0)
+                {
+                    f.Status = HealthStatus.Ok;
+                    f.Advice = L.T("health.startup_vendor.services_only");
+                }
                 yield return f;
             }
         }
@@ -476,9 +582,46 @@ namespace Sweepfella
             catch (IOException) { return null; }
             if (company.IndexOf("Microsoft", StringComparison.OrdinalIgnoreCase) >= 0) return null;
             if (source == "service" && file.IndexOf(@"\DriverStore\", StringComparison.OrdinalIgnoreCase) >= 0) source = "driver_service";
-            var item = new StartupItem { Name = name, File = file, Source = source, Vendor = company.Length > 0 ? company : name };
+            var item = new StartupItem { Name = name, File = file, Source = source, Vendor = company.Length > 0 ? company : name, About = SelfDescription(file) };
             items.Add(item);
             return item;
+        }
+
+        /// <summary>What a file says it is (its version resource), for telling an updater from a tray icon without knowing either.</summary>
+        static string SelfDescription(string file)
+        {
+            try { return (FileVersionInfo.GetVersionInfo(file).FileDescription ?? "").Trim(); }
+            catch (IOException) { return ""; }
+        }
+
+        /// <summary>A service's own description; the registry may store "@oem12.inf,%key%;Readable text".</summary>
+        static string ServiceDescription(RegistryKey service)
+        {
+            foreach (var value in new[] { "Description", "DisplayName" })
+            {
+                string text = service.GetValue(value) as string ?? "";
+                text = text.Substring(text.LastIndexOf(';') + 1).Trim();
+                if (text.Length > 0 && !text.StartsWith("@")) return text;
+            }
+            return "";
+        }
+
+        static string Capitalized(string text)
+        {
+            return text.Length == 0 ? text : char.ToUpper(text[0], L.Culture) + text.Substring(1);
+        }
+
+        /// <summary>Whether an item's description adds anything to its name.</summary>
+        static bool Says(StartupItem i)
+        {
+            return !string.IsNullOrEmpty(i.About) && !i.About.Equals(i.Name, StringComparison.OrdinalIgnoreCase)
+                   && !i.About.Equals(Path.GetFileNameWithoutExtension(i.File ?? ""), StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>"Name — what it is — where it starts from — file", leaving out a description that only repeats the name.</summary>
+        static string Describe(StartupItem i)
+        {
+            return (Says(i) ? i.About + "  —  " : "") + L.T("health.source." + i.Source) + (i.File != null ? "  —  " + i.File : "");
         }
 
         /// <summary>What a command really starts: for "rundll32 some.dll,Entry" that is the DLL, not rundll32.</summary>
@@ -534,7 +677,9 @@ namespace Sweepfella
                     using (var k = services.OpenSubKey(name))
                     {
                         if (k == null || Int(k.GetValue("Start")) != 2 || (Int(k.GetValue("Type")) & 0x30) == 0) continue;   // automatic Win32 services
-                        Add(items, name, ResolveImage(k.GetValue("ImagePath") as string), "service");
+                        var item = Add(items, name, ResolveImage(k.GetValue("ImagePath") as string), "service");
+                        string about = item == null ? "" : ServiceDescription(k);
+                        if (about.Length > 0) item.About = about;
                     }
             }
         }
@@ -644,7 +789,7 @@ namespace Sweepfella
         static HealthFinding Repeated(string subject, Tally t, int days)
         {
             var f = new HealthFinding { Status = HealthStatus.Note, Subject = subject, Found = L.T("health.times", t.Count, days) };
-            f.Details.Add(L.T("health.detail.last_time", t.Last.ToString("g", L.Culture)));
+            f.Details.Add(L.T("health.detail.last_time", When(t.Last)));
             return f;
         }
 
@@ -656,7 +801,7 @@ namespace Sweepfella
             {
                 bool crashed = Prop(e, 0) != "0" && Prop(e, 0) != "";
                 if (crashed) withCode++;
-                when.Add((e.TimeCreated ?? DateTime.MinValue).ToString("g", L.Culture) + (crashed ? "  —  " + L.T("health.shutdowns.code", Prop(e, 0)) : ""));
+                when.Add(When(e.TimeCreated ?? DateTime.MinValue) + (crashed ? "  —  " + L.T("health.shutdowns.code", Prop(e, 0)) : ""));
             }
             var f = new HealthFinding
             {
@@ -670,19 +815,66 @@ namespace Sweepfella
         }
 
         /// <summary>Kernel-PnP 219: a device whose driver fails to load, typically on every start.</summary>
+        /// <summary>
+        /// Kernel-PnP 219: a driver that didn't load for a device. Whether that matters depends on the device now:
+        /// one that works was only asked for too early during start-up, one with a problem code is really broken.
+        /// </summary>
         static IEnumerable<HealthFinding> FailingDrivers()
         {
             var tallies = Count(Events("System", "Microsoft-Windows-Kernel-PnP", "EventID=219", RecentDays), e => Prop(e, 1),
                                 e => Prop(e, 4) + "|" + Prop(e, 2));
+            if (tallies.Count == 0) yield break;
+            var now = DeviceProblems();
             foreach (var kv in tallies.Where(kv => kv.Value.Count >= 2).OrderByDescending(kv => kv.Value.Count))
             {
                 var f = Repeated(DeviceName(kv.Key), kv.Value, RecentDays);
+                int problem;
+                if (now == null) { }                                    // couldn't ask: leave it as a plain repeated failure
+                else if (!now.TryGetValue(kv.Key, out problem))
+                {
+                    f.Found += "  —  " + L.T("health.driver_fails.absent");
+                    f.Advice = L.T("health.driver_fails.absent.next");
+                }
+                else if (problem == 0)
+                {
+                    f.Status = HealthStatus.Ok;
+                    f.Found += "  —  " + L.T("health.driver_fails.works");
+                    f.Advice = L.T("health.driver_fails.works.next");
+                }
+                else
+                {
+                    f.Status = HealthStatus.Attention;
+                    f.Found += "  —  " + L.T("health.driver_fails.broken", problem);
+                    string key = "health.driver_fails.code" + problem;
+                    f.Advice = (L.Has(key) ? L.T(key) + " " : "") + L.T("health.driver_fails.broken.next");
+                }
                 var extra = (kv.Value.Extra ?? "|").Split('|');
                 uint code;
                 f.Details.Add(L.T("health.detail.driver", extra[0].Replace(@"\Driver\", "")) + (uint.TryParse(extra[1], out code) ? "  (0x" + code.ToString("X8") + ")" : ""));
                 f.Details.Add(kv.Key);
                 yield return f;
             }
+        }
+
+        /// <summary>Device Manager's problem code for every device that is present (0 = working), or null if it can't be read.</summary>
+        static Dictionary<string, int> DeviceProblems()
+        {
+            var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                using (var searcher = new ManagementObjectSearcher("SELECT DeviceID, ConfigManagerErrorCode FROM Win32_PnPEntity"))
+                using (var results = searcher.Get())
+                    foreach (ManagementObject o in results)
+                        using (o)
+                        {
+                            string id = o["DeviceID"] as string;
+                            if (id != null) map[id] = Convert.ToInt32(o["ConfigManagerErrorCode"] ?? 0);
+                        }
+            }
+            catch (ManagementException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            catch (System.Runtime.InteropServices.COMException) { return null; }
+            return map;
         }
 
         /// <summary>A device's name as Device Manager shows it; the registry stores "@oem12.inf,%key%;Readable name".</summary>
@@ -696,22 +888,100 @@ namespace Sweepfella
             }
         }
 
-        /// <summary>Service Control Manager: services that fail to start or stop with an error.</summary>
+        /// <summary>
+        /// Service Control Manager: services that fail to start or stop with an error. The event carries the error and,
+        /// as trailing binary data, the service's real name, which leads to how it starts and whose it is.
+        /// </summary>
         static IEnumerable<HealthFinding> FailingServices()
         {
             var tallies = Count(Events("System", "Service Control Manager", "EventID=7000 or EventID=7023 or EventID=7024 or EventID=7031 or EventID=7034", RecentDays),
-                                e => Prop(e, 0));
+                                e => Prop(e, 0), e => ServiceKeyName(e) + "|" + (e.Id == 7031 || e.Id == 7034 ? "" : Prop(e, 1)));
             foreach (var kv in tallies.Where(kv => kv.Value.Count >= 3).OrderByDescending(kv => kv.Value.Count))
-                yield return Repeated(kv.Key, kv.Value, RecentDays);
+            {
+                var f = Repeated(kv.Key, kv.Value, RecentDays);
+                var extra = (kv.Value.Extra ?? "|").Split('|');
+                string error = ErrorText(extra[1]);
+                if (error != null) f.Details.Add(L.T("health.detail.error", error));
+                using (var k = extra[0].Length == 0 ? null : Registry.LocalMachine.OpenSubKey(ServicesPath + "\\" + extra[0]))
+                {
+                    if (k == null) { yield return f; continue; }
+                    string image = ResolveImage(k.GetValue("ImagePath") as string);
+                    int start = Convert.ToInt32(k.GetValue("Start") ?? 3);
+                    string maker = MakerOf(image);
+                    bool windows = maker.IndexOf("Microsoft", StringComparison.OrdinalIgnoreCase) >= 0;
+                    f.Details.Add(L.T("health.detail.service_name", extra[0]) + (maker.Length > 0 ? "  —  " + maker : ""));
+                    f.Details.Add(L.T(start == 2 ? "health.detail.starts_with_windows" : start == 4 ? "health.detail.disabled" : "health.detail.starts_on_demand"));
+                    if (!string.IsNullOrEmpty(image)) f.Details.Add(image);
+                    if (!windows) OfferOwner(f, image);
+                    // Failing on every start does nothing for anyone: offer to stop starting it. Windows' own are left to the user.
+                    if (!windows && start == 2) f.Action = new HealthAction { Kind = HealthActionKind.ManualService, Label = "manual_service", Target = extra[0] };
+                    if (start == 4) { f.Status = HealthStatus.Ok; f.Found += "  —  " + L.T("health.service_fails.off"); f.Advice = L.T("health.service_fails.off.next"); }
+                    else f.Advice = L.T(windows ? "health.service_fails.windows.next" : start == 2 ? "health.service_fails.auto.next" : "health.service_fails.demand.next",
+                                        maker.Length > 0 ? maker : kv.Key);
+                }
+                yield return f;
+            }
         }
 
+        /// <summary>The service's key name, which Service Control Manager events carry as UTF-16 binary data after the texts.</summary>
+        static string ServiceKeyName(EventRecord e)
+        {
+            var data = e.Properties.Count > 0 ? e.Properties[e.Properties.Count - 1].Value as byte[] : null;
+            return data == null ? "" : System.Text.Encoding.Unicode.GetString(data).Trim('\0', ' ');
+        }
+
+        /// <summary>Windows' message for an error number as events give it ("%%2147500037" or "1053"); null if there is none.</summary>
+        static string ErrorText(string code)
+        {
+            uint number;
+            if (!uint.TryParse((code ?? "").TrimStart('%'), out number) || number == 0) return null;
+            string text = new System.ComponentModel.Win32Exception(unchecked((int)number)).Message;
+            return text + "  (0x" + number.ToString("X") + ")";
+        }
+
+        static string MakerOf(string file)
+        {
+            try { return string.IsNullOrEmpty(file) || !File.Exists(file) ? "" : (FileVersionInfo.GetVersionInfo(file).CompanyName ?? "").Trim(); }
+            catch (IOException) { return ""; }
+            catch (UnauthorizedAccessException) { return ""; }
+        }
+
+        /// <summary>
+        /// Application Error 1000. The module that failed says more than the program's name: a file next to the program
+        /// that stands in for one of Windows' own is an add-on (mod, overlay, injector); one in the driver store is a
+        /// driver; one of Windows' own is only where the program's mistake surfaced.
+        /// </summary>
         static IEnumerable<HealthFinding> CrashingPrograms()
         {
-            var tallies = Count(Events("Application", "Application Error", "EventID=1000", CrashDays), e => Prop(e, 0), e => Prop(e, 3));
+            var tallies = Count(Events("Application", "Application Error", "EventID=1000", CrashDays), e => Prop(e, 0),
+                                e => Prop(e, 3) + "|" + Prop(e, 6) + "|" + Prop(e, 10) + "|" + Prop(e, 11));
             foreach (var kv in tallies.Where(kv => kv.Value.Count >= 3).OrderByDescending(kv => kv.Value.Count))
             {
                 var f = Repeated(kv.Key, kv.Value, CrashDays);
-                if (!string.IsNullOrEmpty(kv.Value.Extra)) f.Details.Add(L.T("health.detail.faulting_module", kv.Value.Extra));
+                var extra = (kv.Value.Extra ?? "|||").Split('|');
+                string module = extra[0], code = extra[1].ToLowerInvariant(), app = extra[2], modulePath = extra[3];
+                if (module.Length > 0) f.Details.Add(L.T("health.detail.faulting_module", modulePath.Length > 0 ? modulePath : module));
+                string meaning = "health.crash.code." + code;
+                if (code.Length > 0) f.Details.Add(L.T("health.detail.error", (L.Has(meaning) ? L.T(meaning) + "  " : "") + "(0x" + code + ")"));
+
+                string appDir = "", moduleDir = "";
+                try { appDir = Path.GetDirectoryName(app) ?? ""; moduleDir = Path.GetDirectoryName(modulePath) ?? ""; }
+                catch (ArgumentException) { }
+                bool own = module.Equals(kv.Key, StringComparison.OrdinalIgnoreCase);
+                bool beside = !own && appDir.Length > 0 && moduleDir.StartsWith(appDir, StringComparison.OrdinalIgnoreCase);
+                if (beside && File.Exists(Path.Combine(Environment.SystemDirectory, module)))
+                {
+                    f.Found += "  —  " + L.T("health.app_crashes.addon", module);
+                    f.Advice = L.T("health.app_crashes.addon.next", module);
+                }
+                else if (modulePath.IndexOf(@"\DriverStore\", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    f.Found += "  —  " + L.T("health.app_crashes.driver", module);
+                    f.Advice = L.T("health.app_crashes.driver.next", module);
+                }
+                else if (own || beside) f.Advice = L.T("health.app_crashes.own.next");
+                else if (module.Length > 0) f.Advice = L.T("health.app_crashes.windows.next", module);
+                OfferOwner(f, app);
                 yield return f;
             }
         }
@@ -728,84 +998,74 @@ namespace Sweepfella
                         name = k == null ? null : k.GetValue("") as string;
                 var f = Repeated(string.IsNullOrWhiteSpace(name) ? kv.Key : name, kv.Value, RecentDays);
                 if (!string.IsNullOrWhiteSpace(name)) f.Details.Add(kv.Key);
-                yield return f;
-            }
-        }
 
-        // ---- Build-up: things that only ever grow ----
-
-        /// <summary>Windows keeps every version of a driver it ever installed; the older ones are rarely needed again.</summary>
-        static IEnumerable<HealthFinding> OldDriverVersions()
-        {
-            string store = Env.Combine(Env.Windows, "System32", "DriverStore", "FileRepository");
-            var families = Env.SubDirs(store).Select(d => new DirectoryInfo(d))
-                .Where(d => d.Name.IndexOf(".inf_", StringComparison.OrdinalIgnoreCase) > 0)
-                .GroupBy(d => d.Name.Substring(0, d.Name.IndexOf(".inf_", StringComparison.OrdinalIgnoreCase) + 4), StringComparer.OrdinalIgnoreCase)
-                .Where(g => g.Count() > 1);
-            long total = 0;
-            int packages = 0;
-            var lines = new List<KeyValuePair<long, string>>();
-            foreach (var g in families)
-            {
-                var older = g.OrderByDescending(d => d.CreationTimeUtc).Skip(1).ToList();
-                long bytes = older.Sum(d => SizeOf(d));
-                total += bytes;
-                packages += older.Count;
-                lines.Add(new KeyValuePair<long, string>(bytes, L.T("health.old_drivers.line", g.Key, g.Count(), Bytes.Format(bytes))));
-            }
-            var f = new HealthFinding
-            {
-                Status = total >= OldDriversWorthNoting ? HealthStatus.Note : HealthStatus.Ok,
-                Found = packages == 0 ? L.T("health.none_found") : L.T("health.old_drivers.found", Bytes.Format(total), packages),
-            };
-            f.Details.AddRange(lines.OrderByDescending(l => l.Key).Take(12).Select(l => l.Value));
-            yield return f;
-        }
-
-        static IEnumerable<HealthFinding> ServicingLogs()
-        {
-            string dir = Env.Combine(Env.Windows, "Logs", "CBS");
-            long bytes = Directory.Exists(dir) ? SizeOf(new DirectoryInfo(dir)) : 0;
-            var f = new HealthFinding { Status = bytes >= LogsWorthNoting ? HealthStatus.Note : HealthStatus.Ok, Found = Bytes.Format(bytes) };
-            f.Details.Add(dir);
-            yield return f;
-        }
-
-        /// <summary>WSL and Docker disks grow as needed and never shrink by themselves, even after deleting files inside.</summary>
-        static IEnumerable<HealthFinding> VirtualDisks()
-        {
-            var files = new List<FileInfo>();
-            foreach (var package in Env.SubDirs(Env.Combine(Env.Local, "Packages")))
-                files.AddRange(Vhdx(Path.Combine(package, "LocalState"), 0));
-            files.AddRange(Vhdx(Env.Combine(Env.Local, "wsl"), 2));
-            files.AddRange(Vhdx(Env.Combine(Env.Local, "Docker", "wsl"), 3));
-            foreach (var file in files.Where(f => f.Length >= DiskWorthNoting).OrderByDescending(f => f.Length))
-            {
-                string owner = file.FullName.StartsWith(Env.Combine(Env.Local, "Packages") + "\\", StringComparison.OrdinalIgnoreCase)
-                    ? file.Directory.Parent.Name.Split('_')[0] : file.Directory.Name;
-                var f = new HealthFinding { Status = HealthStatus.Note, Subject = owner, Found = Bytes.Format(file.Length) };
-                f.Details.Add(file.FullName);
-                f.Action = new HealthAction
+                // Whose it is decides what can be done: a program's leads to that program, a Store app's to its
+                // settings, and Windows' own can't be removed at all.
+                string package;
+                string server = ComponentServer(kv.Key, out package);
+                if (package != null)
                 {
-                    Kind = HealthActionKind.Copy, Label = "copy_commands",
-                    Target = "wsl --shutdown\r\ndiskpart\r\nselect vdisk file=\"" + file.FullName + "\"\r\ncompact vdisk\r\nexit\r\n",
-                };
+                    f.Details.Add(L.T("health.detail.store_app", package));
+                    f.Advice = L.T("health.com_timeouts.app.next", package);
+                }
+                else if (server != null)
+                {
+                    f.Details.Add(server);
+                    if (server.StartsWith(Env.Windows + "\\", StringComparison.OrdinalIgnoreCase))
+                    {
+                        f.Status = HealthStatus.Ok;
+                        f.Found += "  —  " + L.T("health.com_timeouts.windows");
+                        f.Advice = L.T("health.com_timeouts.windows.next");
+                    }
+                    else if (OfferOwner(f, server)) f.Advice = L.T("health.com_timeouts.program.next");
+                }
                 yield return f;
             }
         }
 
-        static IEnumerable<FileInfo> Vhdx(string dir, int depth)
+        const string WinRtPath = @"SOFTWARE\Microsoft\WindowsRuntime";
+
+        /// <summary>
+        /// The program file that serves a component named in a DCOM event, which is either a classic class id or a
+        /// Windows Runtime class name; for one that a Store app registers, the app's package name instead.
+        /// </summary>
+        static string ComponentServer(string id, out string package)
         {
-            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return new FileInfo[0];
-            var found = new List<FileInfo>();
-            try
+            package = null;
+            if (id.StartsWith("{"))
             {
-                found.AddRange(new DirectoryInfo(dir).GetFiles("*.vhdx"));
-                if (depth > 0) foreach (var sub in Directory.GetDirectories(dir)) found.AddRange(Vhdx(sub, depth - 1));
+                using (var k = Registry.ClassesRoot.OpenSubKey(@"CLSID\" + id + @"\LocalServer32"))
+                    if (k != null) return ResolveImage(k.GetValue("") as string);
+                string appId;
+                using (var k = Registry.ClassesRoot.OpenSubKey(@"CLSID\" + id)) appId = k == null ? null : k.GetValue("AppID") as string;
+                if (appId == null) return null;
+                string service;
+                using (var k = Registry.ClassesRoot.OpenSubKey(@"AppID\" + appId)) service = k == null ? null : k.GetValue("LocalService") as string;
+                if (service == null) return null;
+                using (var k = Registry.LocalMachine.OpenSubKey(ServicesPath + "\\" + service))
+                    return k == null ? null : ResolveImage(k.GetValue("ImagePath") as string);
             }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            return found;
+            string server;
+            using (var k = Registry.LocalMachine.OpenSubKey(WinRtPath + @"\ActivatableClassId\" + id)) server = k == null ? null : k.GetValue("Server") as string;
+            if (server != null)
+                using (var k = Registry.LocalMachine.OpenSubKey(WinRtPath + @"\Server\" + server))
+                {
+                    string exe = k == null ? null : k.GetValue("ExePath") as string;
+                    if (exe != null) return ResolveImage(exe);
+                    string service = k == null ? null : k.GetValue("ServiceName") as string;
+                    if (service != null)
+                        using (var s = Registry.LocalMachine.OpenSubKey(ServicesPath + "\\" + service))
+                            return s == null ? null : ResolveImage(s.GetValue("ImagePath") as string);
+                }
+            foreach (var root in new[] { Registry.CurrentUser, Registry.LocalMachine })
+                using (var packages = root.OpenSubKey(@"Software\Classes\ActivatableClasses\Package"))
+                {
+                    if (packages == null) continue;
+                    foreach (var full in packages.GetSubKeyNames())
+                        using (var k = packages.OpenSubKey(full + @"\ActivatableClassId\" + id))
+                            if (k != null) { package = full.Split('_')[0]; return null; }
+                }
+            return null;
         }
 
         // ---- Basics ----
@@ -861,6 +1121,12 @@ namespace Sweepfella
 
         // ---- Helpers ----
 
+        /// <summary>A moment with the month by name ("5 Dec 2026, 15:42"): 5/12 reads as May or December depending on who reads it.</summary>
+        static string When(DateTime time)
+        {
+            return time.ToString("d MMM yyyy, HH:mm", L.Culture);
+        }
+
         static readonly Regex ImageFile = new Regex(@"^(.+?\.(exe|sys|dll))(?=\s|$)", RegexOptions.IgnoreCase);
 
         /// <summary>A service's ImagePath as a real path: they come quoted, with arguments, or relative to Windows.</summary>
@@ -913,18 +1179,5 @@ namespace Sweepfella
             catch (UnauthorizedAccessException) { return new string[0]; }
         }
 
-        static long SizeOf(DirectoryInfo dir)
-        {
-            long bytes = 0;
-            try
-            {
-                foreach (var file in dir.GetFiles()) bytes += file.Length;
-                foreach (var sub in dir.GetDirectories())
-                    if (!Env.IsReparsePoint(sub)) bytes += SizeOf(sub);
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            return bytes;
-        }
     }
 }

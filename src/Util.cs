@@ -778,6 +778,53 @@ namespace Sweepfella
             apply();
         }
 
+        /// <summary>
+        /// Confirmation for what can't be undone or interrupts the user's work: the question, then a warning in red.
+        /// Cancel is the default button, so Enter changes nothing.
+        /// </summary>
+        public static bool ConfirmWithWarning(Control owner, string title, string question, string warningText)
+        {
+            using (var dialog = new Form())
+            {
+                dialog.AutoScaleDimensions = new SizeF(96F, 96F);
+                dialog.AutoScaleMode = AutoScaleMode.Dpi;
+                dialog.Font = owner.FindForm().Font;
+                dialog.Text = title;
+                dialog.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dialog.MaximizeBox = dialog.MinimizeBox = false;
+                dialog.ShowInTaskbar = false;
+                dialog.StartPosition = FormStartPosition.CenterParent;
+                dialog.AutoSize = true;
+                dialog.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+                dialog.Padding = new Padding(16, 16, 16, 12);
+
+                var text = new Label { AutoSize = true, MaximumSize = new Size(460, 0), Margin = new Padding(0, 0, 0, 12), Text = question };
+                var warning = new Label
+                {
+                    AutoSize = true, MaximumSize = new Size(460, 0), Margin = new Padding(0, 0, 0, 14), ForeColor = Theme.Danger,
+                    Font = new Font(owner.FindForm().Font, FontStyle.Bold), Text = warningText,
+                };
+                var yes = MakeButton(L.T("confirm.continue"), null);
+                var no = MakeButton(L.T("common.cancel"), null);
+                yes.DialogResult = DialogResult.Yes;
+                no.DialogResult = DialogResult.No;
+                var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Anchor = AnchorStyles.Right, Margin = new Padding(0) };
+                buttons.Controls.Add(no);
+                buttons.Controls.Add(yes);
+                var layout = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, Dock = DockStyle.Fill };
+                layout.Controls.Add(text, 0, 0);
+                layout.Controls.Add(warning, 0, 1);
+                layout.Controls.Add(buttons, 0, 2);
+                dialog.Controls.Add(layout);
+                dialog.AcceptButton = no;
+                dialog.CancelButton = no;
+                Theme.Apply(dialog);
+                warning.ForeColor = Theme.Danger;   // after theming, which sets every label's color
+                dialog.ActiveControl = no;
+                return dialog.ShowDialog(owner) == DialogResult.Yes;
+            }
+        }
+
         public static Button MakeButton(string text, EventHandler onClick)
         {
             var b = new Button { Text = text, AutoSize = true, MinimumSize = new Size(96, 28), Margin = new Padding(6, 3, 0, 3), FlatStyle = FlatStyle.System };

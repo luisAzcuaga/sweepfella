@@ -138,6 +138,7 @@ namespace Sweepfella
         void Fill()
         {
             var selected = Selected;
+            ListViewItem chosen = null;
             string filter = search.Text.Trim();
             list.SaveGroupStates();
             list.BeginUpdate();
@@ -158,18 +159,31 @@ namespace Sweepfella
                 if (NeedsAttention(p)) state.ForeColor = Warning;
                 if (p.UninstallerMissing || p.EntryLeftBehind) foreach (ListViewItem.ListViewSubItem s in item.SubItems) s.ForeColor = Theme.Subtle;
                 list.Items.Add(item);
-                if (p == selected) item.Selected = true;
+                if (pendingSelect != null ? p.RegistryPath.Equals(pendingSelect, StringComparison.OrdinalIgnoreCase) : p == selected) { item.Selected = true; chosen = item; }
             }
+            if (chosen != null) pendingSelect = null;
             foreach (var g in groups.Values.Where(g => g.Items.Count == 0).ToList()) list.Groups.Remove(g);
             list.EndUpdate();
             list.MakeGroupsCollapsible();
             Ui.FillColumn(list, 0);
+            if (chosen != null) { chosen.Focused = true; chosen.EnsureVisible(); }
             ShowDetails();
         }
 
         static bool NeedsAttention(InstalledProgram p)
         {
             return p.SupersededBy != null || p.SupportEnded != null || (p.Runtime != null && p.UsedBy != null && p.UsedBy.Count == 0);
+        }
+
+        string pendingSelect;   // a program another tab asked to show, selected as soon as the list has it
+
+        /// <summary>Selects a program by its registry path; if the list is still loading, once it is filled.</summary>
+        public void Select(string registryPath)
+        {
+            pendingSelect = registryPath;
+            if (search.Text.Length > 0) search.Text = "";   // refills, and a filter could be hiding it
+            else if (programs.Count > 0) Fill();
+            list.Focus();
         }
 
         InstalledProgram Selected

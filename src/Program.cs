@@ -59,7 +59,7 @@ namespace Sweepfella
             {
                 if (c.RequiresAdmin && !admin) { Console.WriteLine("{0,-42} {1}", c.Name, L.T("cli.requires_admin")); continue; }
                 var r = Cleaner.Run(c, false, cutoff, CancellationToken.None);
-                Console.WriteLine(L.T("cli.analyze_line", c.Name, r.Files, c.IsRestorePoints ? "?" : Bytes.Format(r.Bytes))
+                Console.WriteLine(L.T("cli.analyze_line", c.Name, r.Files, c.SizeUnknown && r.Bytes == 0 ? "?" : Bytes.Format(r.Bytes))
                                   + (c.IsRestorePoints && c.SizeUpTo > 0 ? "  " + L.T("cleaner.state.size_up_to", Bytes.Format(c.SizeUpTo)) : ""));
                 total += r.Bytes;
             }
@@ -75,7 +75,7 @@ namespace Sweepfella
                 var entries = Cleaner.List(c, cutoff, CancellationToken.None);
                 Console.WriteLine("== {0} ({1}){2}", c.Name, entries.Count, c.RequiresAdmin && !admin ? " " + L.T("cli.requires_admin") : "");
                 foreach (var e in entries)
-                    Console.WriteLine("  {0,10} {1,7:N0}  {2}{3}", c.IsRestorePoints ? "?" : Bytes.Format(e.Bytes), e.Files,
+                    Console.WriteLine("  {0,10} {1,7:N0}  {2}{3}", c.SizeUnknown && e.Bytes == 0 ? "?" : Bytes.Format(e.Bytes), e.Files,
                                       e.Summary ?? Path.Combine(e.Location ?? "", e.Name), e.Deleted.HasValue ? "  (" + Ui.Ago(e.Deleted.Value) + ")" : "");
             }
         }
@@ -113,7 +113,13 @@ namespace Sweepfella
                     string name = L.T("health." + f.Id + ".name") + (f.Subject != null ? ": " + f.Subject : "");
                     Console.WriteLine("  {0,-16} {1,-50} {2}", L.T("health.status." + f.Status.ToString().ToLowerInvariant()), name, f.Found);
                     if (f.Status != HealthStatus.Ok)
+                    {
+                        if (f.Advice != null) Console.WriteLine("                   > " + f.Advice);
                         foreach (var line in f.Details) Console.WriteLine("                     " + line);
+                        if (f.Action != null)
+                            for (int i = 0; i < f.Action.PartCount; i++)
+                                Console.WriteLine("                     - {0,-34} {1}", f.Action.PartName(i), f.Action.PartInfo(i));
+                    }
                 }
             }
             int attention = findings.Count(f => f.Status == HealthStatus.Attention), notes = findings.Count(f => f.Status == HealthStatus.Note);
