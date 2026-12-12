@@ -104,6 +104,9 @@ Repeated failures come with a diagnosis instead of a count: whether the device w
 whose it is (one that fails on every start can be set to Manual, with a backup), whether a crash is in the program, in a
 driver or in an add-on placed next to it, and whether a component that doesn't answer belongs to a program or to
 Windows. When the culprit is an installed program, the button shows it in the Programs tab.
+**What slows it down** reads Windows' own timing of every start and shutdown (how long it takes, and which program,
+service, driver or device Windows blames for the delay; administrator only) and lists what uses the most memory and
+processor now, pointing out what does so with no window open.
 
 **Health › Registry**
 Checks registry settings that malware is known to change: blocked Task Manager, Registry Editor or command prompt,

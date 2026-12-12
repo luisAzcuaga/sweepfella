@@ -33,10 +33,10 @@ namespace Sweepfella
     /// a few basics. Every check is a general pattern (a task whose program is gone, a driver nobody owns), never a
     /// list of known products. Nothing here changes the system.
     /// </summary>
-    public static class HealthScanner
+    public static partial class HealthScanner
     {
         // Most serious first: the hardware's own state, then what keeps failing, then what can be tidied up.
-        public static readonly string[] Areas = { "basics", "failures", "remnants", "startup" };
+        public static readonly string[] Areas = { "basics", "failures", "speed", "remnants", "startup" };
 
         internal const string ServicesPath = @"SYSTEM\CurrentControlSet\Services";
         const string RunPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -65,6 +65,10 @@ namespace Sweepfella
             Run(all, "service_fails", "failures", FailingServices);
             Run(all, "app_crashes", "failures", CrashingPrograms);
             Run(all, "com_timeouts", "failures", ComTimeouts);
+            Run(all, "start_time", "speed", StartTime);
+            Run(all, "start_delays", "speed", StartDelays);
+            Run(all, "shutdown_delays", "speed", ShutdownDelays);
+            Run(all, "resource_use", "speed", ResourceUse);
             Run(all, "free_space", "basics", FreeSpace);
             Run(all, "disks", "basics", Disks);
             Run(all, "power_plan", "basics", PowerPlan);

@@ -154,6 +154,7 @@ namespace Sweepfella
         void Fill(List<HealthFinding> findings)
         {
             var selected = SelectedNode() != null ? Key(SelectedNode().Finding) : null;
+            int scrolled = GetScrollPos(list.Handle, 1 /* SB_VERT */);   // refilling would jump back to the top
             list.SaveGroupStates();
             list.BeginUpdate();
             list.Items.Clear();
@@ -188,8 +189,16 @@ namespace Sweepfella
             }
             list.EndUpdate();
             list.MakeGroupsCollapsible();
+            if (scrolled > 0)
+                BeginInvoke((Action)(() =>
+                {
+                    if (!list.IsDisposed) Native.SendMessage(list.Handle, 0x1014 /* LVM_SCROLL */, IntPtr.Zero, new IntPtr(scrolled - GetScrollPos(list.Handle, 1)));
+                }));
             ShowDetails();
         }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern int GetScrollPos(IntPtr window, int bar);
 
         // ---- Findings made of parts: expanding them and choosing which parts to act on ----
 
