@@ -916,12 +916,33 @@ namespace Sweepfella
                     // Failing on every start does nothing for anyone: offer to stop starting it. Windows' own are left to the user.
                     if (!windows && start == 2) f.Action = new HealthAction { Kind = HealthActionKind.ManualService, Label = "manual_service", Target = extra[0] };
                     if (start == 4) { f.Status = HealthStatus.Ok; f.Found += "  —  " + L.T("health.service_fails.off"); f.Advice = L.T("health.service_fails.off.next"); }
+                    else if (start != 2 && kv.Value.Last < LastWritten(k))
+                    {
+                        // Its failures are all from before its settings last changed (it was taken out of start-up):
+                        // the count is history that fades by itself, not something still happening.
+                        f.Status = HealthStatus.Ok;
+                        f.Found += "  —  " + L.T("health.service_fails.changed");
+                        f.Advice = L.T("health.service_fails.changed.next", RecentDays);
+                    }
                     else f.Advice = L.T(windows ? "health.service_fails.windows.next" : start == 2 ? "health.service_fails.auto.next" : "health.service_fails.demand.next",
                                         maker.Length > 0 ? maker : kv.Key);
                 }
                 yield return f;
             }
         }
+
+        /// <summary>When a registry key was last written to (local time), or DateTime.MinValue if it can't be read.</summary>
+        static DateTime LastWritten(RegistryKey key)
+        {
+            long time;
+            if (RegQueryInfoKey(key.Handle, null, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out time) != 0) return DateTime.MinValue;
+            return DateTime.FromFileTime(time);
+        }
+
+        [System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern int RegQueryInfoKey(Microsoft.Win32.SafeHandles.SafeRegistryHandle key, System.Text.StringBuilder className, IntPtr classLength, IntPtr reserved,
+                                          IntPtr subKeys, IntPtr maxSubKeyLength, IntPtr maxClassLength, IntPtr values, IntPtr maxValueNameLength, IntPtr maxValueLength,
+                                          IntPtr securityDescriptor, out long lastWriteTime);
 
         /// <summary>The service's key name, which Service Control Manager events carry as UTF-16 binary data after the texts.</summary>
         static string ServiceKeyName(EventRecord e)
