@@ -5,6 +5,13 @@ One ~200 KB executable, no installer, no runtime to download: it runs on the .NE
 
 ## Features
 
+**Summary**
+The first tab: a pie of used and free space per disk and a bar of the memory split among the programs using the most
+(drawn by Sweepfella itself, refreshed every 5 seconds if you tick the box), plus the figures that only inform: disks,
+power plan, how long Windows takes to start. **Analyze everything** runs the other tabs' read-only scans and says in
+one line each what there is to do — how much the recommended Cleanup categories would free, how many leftover folders,
+what Health and Registry found — with a link to the tab where it is dealt with. Nothing is changed from here.
+
 **Cleanup**
 Temporary files, Recycle Bin, error reports and crash dumps, thumbnail cache, DirectX/GPU shader cache and browser caches
 (Chrome, Edge, Brave, Vivaldi, Opera, Firefox — cache only: history, cookies and passwords are never touched).
@@ -16,7 +23,7 @@ shows the most it could free and measures what was actually freed afterwards).
 Also as administrator: Windows' servicing logs and, off by default, older versions of drivers in the driver store
 (Windows refuses to delete one a device still uses) and compacting WSL and Docker disks, which shuts WSL down and gives
 back the space freed inside Linux. The last two warn in red before doing anything.
-Off by default as well: the installers that games from Steam, Epic Games, GOG, EA, Ubisoft Connect and Battle.net carry along
+Part of the recommended selection: the installers that games from Steam, Epic Games, GOG, EA, Ubisoft Connect and Battle.net carry along
 (Visual C++, DirectX, .NET… in `_CommonRedist` or `Redist` folders). Only installer files go; a folder that also holds
 a program that isn't an installer is left alone, and so are Steam games never started, which still need them.
 **All**, **None** and **Recommended** above the list check categories in one click.
@@ -91,14 +98,14 @@ From WSL:
 ./build.sh --console  # bin/Sweepfella-console.exe — same app with a console, for the read-only report modes below
 ```
 
-**Health › Summary and Findings**
+**Health › Findings**
 Looks for what makes a Windows installation feel older than it is, as general patterns rather than a list of known
 products: scheduled tasks, services, drivers and right-click extensions left behind by removed programs; everything
 that starts with the PC, grouped by maker; drivers, services, programs and components that fail again and again;
 shutdowns without warning; plus disk health, TRIM, free space and the power plan. Each result explains what it is and what to do.
-**Summary** holds the figures that only inform (free space, disks, the power plan, how long a start takes, where the
-memory is) as plain "name: value" lines to read, the way dxdiag lays a system out. **Findings** lists every check that
-looks for problems, including the ones that found none; a figure moves there when it needs a look (a disk running out of space).
+**Findings** lists every check that looks for problems, including the ones that found none. The figures that only
+inform (free space, disks, the power plan, how long a start takes) are in the Summary tab; one moves here when it needs
+a look (a disk running out of space).
 
 Where the fix is safe and can be undone, a button does it: deleting a task, service or menu extension whose file is
 gone, removing leftover startup switches (each saved first as a `.reg` or `.xml` in `Sweepfella-backups` next to the

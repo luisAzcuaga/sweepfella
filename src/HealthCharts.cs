@@ -42,6 +42,14 @@ namespace Sweepfella
         readonly List<Drive> drives = new List<Drive>();
         readonly List<Slice> memory = new List<Slice>();
         long memoryTotal, memoryUsed;
+        int headerReserve;
+
+        /// <summary>Pixels kept clear at the right end of the memory's title line, for controls the owner puts there.</summary>
+        public int HeaderReserve
+        {
+            get { return headerReserve; }
+            set { if (headerReserve == value) return; headerReserve = value; Invalidate(); }
+        }
 
         public HealthCharts()
         {
@@ -173,7 +181,7 @@ namespace Sweepfella
             string title = L.T("health.chart.memory");
             int titleWidth = TextRenderer.MeasureText(g, title, bold, Size.Empty, TextFormatFlags.NoPadding).Width;
             Write(g, title, bold, Theme.Text, x, 0, width);
-            Write(g, L.T("health.chart.memory_use", Bytes.Format(memoryUsed), Bytes.Format(memoryTotal)), Font, Theme.Subtle, x + titleWidth + (int)(8 * s), 0, width - titleWidth);
+            Write(g, L.T("health.chart.memory_use", Bytes.Format(memoryUsed), Bytes.Format(memoryTotal)), Font, Theme.Subtle, x + titleWidth + (int)(8 * s), 0, width - titleWidth - (int)(8 * s) - headerReserve);
 
             // One bar for all the memory; a sliver of background between parts keeps neighbours apart.
             var bar = new Rectangle(x, (int)(26 * s), width, (int)(22 * s));

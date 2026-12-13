@@ -19,7 +19,8 @@ namespace Sweepfella
         readonly SplitContainer split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal };
         readonly Label status = new Label { AutoSize = true, Anchor = AnchorStyles.Left, Text = L.T("repairs.checking") };
         readonly Button check;
-        bool busy;
+        bool busy, scanStarted;
+        List<RepairFinding> latest;
 
         public RepairsPage()
         {
@@ -63,12 +64,24 @@ namespace Sweepfella
             Ui.ScaleColumns(list);
             Ui.FillColumn(list);
             Ui.DockDetailsPane(split, 210);
-            await ScanAsync();   // quick: a few dozen registry reads
+            if (!scanStarted) await ScanAsync();   // quick: a few dozen registry reads
+        }
+
+        /// <summary>A scan has just finished.</summary>
+        public event Action Scanned;
+
+        /// <summary>The last scan's findings; null until one has finished.</summary>
+        public List<RepairFinding> Latest { get { return latest; } }
+
+        /// <summary>Checks again, as the button does (the Summary tab runs it too). Does nothing while busy.</summary>
+        public async Task CheckAsync()
+        {
+            if (!busy) await ScanAsync();
         }
 
         async Task ScanAsync()
         {
-            busy = true;
+            busy = scanStarted = true;
             check.Enabled = false;
             status.Text = L.T("repairs.checking");
             List<RepairFinding> findings;
@@ -79,6 +92,8 @@ namespace Sweepfella
                 check.Enabled = true;
             }
             if (IsDisposed) return;
+            latest = findings;
+            if (Scanned != null) Scanned();
             Fill(findings);
             int changed = findings.Count(f => f.Status == RepairStatus.Changed), unusual = findings.Count(f => f.Status == RepairStatus.Unusual);
             status.Text = changed + unusual == 0 ? L.T("repairs.summary_ok", findings.Count) : L.T("repairs.summary", changed, unusual, findings.Count);

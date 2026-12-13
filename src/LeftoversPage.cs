@@ -92,6 +92,7 @@ namespace Sweepfella
         }
 
         public bool IsBusy { get { return busy; } }
+        bool searched;   // a search has finished: an empty list then means "none", not "not looked for yet"
 
         protected override void OnLoad(EventArgs e)
         {
@@ -132,6 +133,19 @@ namespace Sweepfella
 
         async void OnFind(object sender, EventArgs e)
         {
+            await FindAsync();
+        }
+
+        /// <summary>The folders no program accounts for, from the last search; null until one has finished.</summary>
+        public List<Leftover> Leftovers
+        {
+            get { return !searched ? null : found.Where(f => !f.InUse).ToList(); }
+        }
+
+        /// <summary>Searches for leftovers, as the Find button does (the Summary tab runs it too). Does nothing while busy.</summary>
+        public async Task FindAsync()
+        {
+            if (busy) return;
             SetBusy(true, true);
             cts = new CancellationTokenSource();
             var token = cts.Token;
@@ -141,6 +155,7 @@ namespace Sweepfella
             {
                 found = await Task.Run(() => LeftoverFinder.Find(ignored, report, token));
                 running = false;
+                searched = true;
                 if (IsDisposed) return;
                 Fill();
                 var leftovers = found.Where(f => !f.InUse).ToList();

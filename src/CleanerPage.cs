@@ -526,6 +526,27 @@ namespace Sweepfella
             return nodes.Where(n => n.Item.Checked).ToList();
         }
 
+        /// <summary>For the Summary tab: measures every category, as the Analyze button does. Does nothing while busy.</summary>
+        public async Task AnalyzeAsync()
+        {
+            if (!busy) await RunAsync(nodes.Where(n => !Locked(n.Category)).ToList(), false);
+        }
+
+        /// <summary>
+        /// What cleaning the recommended categories would free, from the last analysis; null until they have all
+        /// been measured. The optional ones (restore points, old drivers...) are left out on purpose: counting them
+        /// would promise space the user may not want to give up.
+        /// </summary>
+        public long? RecommendedBytes
+        {
+            get
+            {
+                var recommended = nodes.Where(n => n.Category.DefaultChecked && !Locked(n.Category)).ToList();
+                if (recommended.Count == 0 || !recommended.All(n => lastScan.ContainsKey(n.Category))) return null;
+                return recommended.Sum(n => lastScan[n.Category].Bytes);
+            }
+        }
+
         async void OnAnalyze(object sender, EventArgs e)
         {
             // Every category gets measured, checked or not (it's quick); the total only counts the checked ones.
@@ -623,7 +644,7 @@ namespace Sweepfella
                 var only = n.Selection();   // read on the UI thread, before the work starts
                 item.SubItems[ColState].Text = L.T(doClean ? "cleaner.state.cleaning" : "cleaner.state.analyzing");
                 status.Text = L.T(doClean ? "cleaner.status.cleaning" : "cleaner.status.analyzing", cat.Name);
-                item.EnsureVisible();
+                if (Visible) item.EnsureVisible();   // not while the Summary tab runs the analysis from behind: the hidden list would scroll past its rows
 
                 // Categories cleaned item by item (drivers, virtual disks) take seconds each: say how far along it is.
                 cat.Progress = !doClean ? null : (Action<int, int>)((done, count) =>

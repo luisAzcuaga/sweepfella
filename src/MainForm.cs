@@ -93,7 +93,14 @@ namespace Sweepfella
             leftovers = new LeftoversPage(isAdmin);
             repairs = new RepairsPage();
             health = new HealthPage(isAdmin);
-            health.ShowProgram += path => { pages.SelectedIndex = 1; uninstallTabs.SelectedIndex = 0; programs.Select(path); };
+            health.ShowProgram += path => { pages.SelectedIndex = 2; uninstallTabs.SelectedIndex = 0; programs.Select(path); };
+            // Summary comes first and runs the other tabs' scans; its links lead to a tab and the sub-tab inside it.
+            pages.AddPage(L.T("main.tab.summary"), new SummaryPage(cleaner, leftovers, health, repairs, (tab, sub) =>
+            {
+                if (tab == 2 && sub >= 0) uninstallTabs.SelectedIndex = sub;
+                if (tab == 3 && sub >= 0) healthTabs.SelectedIndex = sub;
+                pages.SelectedIndex = tab;
+            }));
             pages.AddPage(L.T("main.tab.cleanup"), cleaner);
             // Uninstall: the programs that are installed, and what the ones already removed left behind.
             uninstallTabs.AddPage(L.T("main.tab.programs"), programs);
@@ -101,9 +108,7 @@ namespace Sweepfella
             uninstallTabs.SelectedIndex = uninstallTab;
             uninstallTabs.SelectedIndexChanged += (s, e) => uninstallTab = uninstallTabs.SelectedIndex;
             pages.AddPage(L.T("main.tab.uninstall"), uninstallTabs);
-            // Health: what there is something to do about, what is fine or only informs, and the registry
-            // settings malware changes.
-            healthTabs.AddPage(L.T("health.tab.summary"), new HealthSummaryPage(health));
+            // Health: what the checks that look for problems found, and the registry settings malware changes.
             healthTabs.AddPage(L.T("health.tab.findings"), health);
             healthTabs.AddPage(L.T("health.tab.registry"), repairs);
             healthTabs.SelectedIndex = healthTab;

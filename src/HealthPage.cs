@@ -10,7 +10,7 @@ namespace Sweepfella
     /// <summary>
     /// What ages a Windows installation: remnants that still load, startup programs, repeated failures and build-up.
     /// Lists what the checks that look for problems found, each with its explanation and its fix; figures that
-    /// only inform go to HealthSummaryPage, which shares this page's scan.
+    /// only inform go to the Summary tab, which shares this page's scan.
     /// </summary>
     sealed class HealthPage : UserControl
     {
@@ -142,16 +142,14 @@ namespace Sweepfella
             if (!scanStarted) await ScanAsync();   // a few seconds: event logs and the driver store
         }
 
-        /// <summary>Scans unless a scan was already run or is running: whichever Health tab opens first starts it.</summary>
-        public async void EnsureScanned()
-        {
-            if (!scanStarted) await ScanAsync();
-        }
-
-        public async void CheckAgain()
+        /// <summary>Checks again, as the button does (the Summary tab runs it too). Does nothing while busy.</summary>
+        public async Task CheckAsync()
         {
             if (!busy) await ScanAsync();
         }
+
+        /// <summary>The last scan's findings; null until one has finished.</summary>
+        public List<HealthFinding> Latest { get; private set; }
 
         async Task ScanAsync()
         {
@@ -168,6 +166,7 @@ namespace Sweepfella
                 if (findings == null && Scanned != null && !IsDisposed) Scanned(null, "");
             }
             if (IsDisposed) return;
+            Latest = findings;
             if (loaded) Fill(findings); else waiting = findings;
             int changed = findings.Count(f => f.Status == HealthStatus.Attention), unusual = findings.Count(f => f.Status == HealthStatus.Note);
             status.Text = changed + unusual == 0 ? L.T("health.summary_ok", findings.Count) : L.T("health.summary", changed, unusual, findings.Count);

@@ -205,7 +205,7 @@ namespace Sweepfella
                 {
                     Id = "game_redist", Group = L.T("cat.group.games"), Name = L.T("cat.game_redist.name"),
                     Description = L.T("cat.game_redist.desc"),
-                    ItemSource = GameRedist.Items, ItemCleaner = GameRedist.Clean,
+                    ItemSource = GameRedist.Items, ItemCleaner = GameRedist.Clean, DefaultChecked = true,
                 });
 
             return list;
