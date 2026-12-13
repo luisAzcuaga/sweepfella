@@ -68,7 +68,8 @@ namespace Sweepfella
         readonly HealthPage health;
         readonly PageHost pages = new PageHost();
         readonly PageHost healthTabs = new PageHost(true);
-        static int healthTab;   // the Health tab's selected sub-tab, kept when the window is rebuilt
+        readonly PageHost uninstallTabs = new PageHost(true);
+        static int healthTab, uninstallTab;   // each tab's selected sub-tab, kept when the window is rebuilt
         readonly LinkLabel about = new LinkLabel { AutoSize = true, Margin = new Padding(0, 10, 14, 0) };
         readonly ComboBox theme = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110, Margin = new Padding(0, 6, 8, 0) };
         readonly ComboBox language = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 100, Margin = new Padding(0, 6, 0, 0) };
@@ -92,12 +93,18 @@ namespace Sweepfella
             leftovers = new LeftoversPage(isAdmin);
             repairs = new RepairsPage();
             health = new HealthPage(isAdmin);
-            health.ShowProgram += path => { pages.SelectedIndex = 1; programs.Select(path); };
+            health.ShowProgram += path => { pages.SelectedIndex = 1; uninstallTabs.SelectedIndex = 0; programs.Select(path); };
             pages.AddPage(L.T("main.tab.cleanup"), cleaner);
-            pages.AddPage(L.T("main.tab.programs"), programs);
-            pages.AddPage(L.T("main.tab.leftovers"), leftovers);
-            // Health holds two read-only reports: the system checks and the registry settings malware changes.
-            healthTabs.AddPage(L.T("health.tab.system"), health);
+            // Uninstall: the programs that are installed, and what the ones already removed left behind.
+            uninstallTabs.AddPage(L.T("main.tab.programs"), programs);
+            uninstallTabs.AddPage(L.T("main.tab.leftovers"), leftovers);
+            uninstallTabs.SelectedIndex = uninstallTab;
+            uninstallTabs.SelectedIndexChanged += (s, e) => uninstallTab = uninstallTabs.SelectedIndex;
+            pages.AddPage(L.T("main.tab.uninstall"), uninstallTabs);
+            // Health: what there is something to do about, what is fine or only informs, and the registry
+            // settings malware changes.
+            healthTabs.AddPage(L.T("health.tab.summary"), new HealthSummaryPage(health));
+            healthTabs.AddPage(L.T("health.tab.findings"), health);
             healthTabs.AddPage(L.T("health.tab.registry"), repairs);
             healthTabs.SelectedIndex = healthTab;
             healthTabs.SelectedIndexChanged += (s, e) => healthTab = healthTabs.SelectedIndex;

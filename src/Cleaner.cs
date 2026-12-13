@@ -199,6 +199,15 @@ namespace Sweepfella
             AddChromium(list, "Opera GX", "opera", Env.Combine(local, "Opera Software", "Opera GX Stable"), Env.Combine(roaming, "Opera Software", "Opera GX Stable"));
             AddFirefox(list, Env.Combine(local, "Mozilla", "Firefox", "Profiles"));
 
+            // Off by default: a launcher brings them back by verifying the game's files, but that is a download.
+            if (GameRedist.AnyGames())
+                list.Add(new Category
+                {
+                    Id = "game_redist", Group = L.T("cat.group.games"), Name = L.T("cat.game_redist.name"),
+                    Description = L.T("cat.game_redist.desc"),
+                    ItemSource = GameRedist.Items, ItemCleaner = GameRedist.Clean,
+                });
+
             return list;
         }
 

@@ -25,6 +25,29 @@ namespace Sweepfella
         public readonly List<string> Details = new List<string>();   // paths, dates, the items behind a count
         public string Advice;        // what to do in this particular case, when the check could tell; otherwise the check's general advice
         public HealthAction Action;  // a fix or a shortcut to the right tool; null when there is nothing to offer
+        public long Bytes;           // for a finding that is about an amount (a program's memory), the amount itself
+        public bool Empty;           // the check ran (or couldn't) and has nothing to show for it
+        public bool DetailsInSummary; // its details are figures worth reading even when all is well (how a start breaks down)
+
+        /// <summary>
+        /// Shown in the summary instead of the list: a figure about the PC that needs nothing done. A check that
+        /// looks for problems stays in the list even when it finds none, since that is where its findings show up.
+        /// </summary>
+        public bool InSummary { get { return HealthScanner.Figures.Contains(Id) && !Actionable; } }
+
+        /// <summary>
+        /// Whether there is something to do about it: it needs a look, or it offers a fix (a program that starts with
+        /// Windows can be switched off even when nothing is wrong with it).
+        /// </summary>
+        public bool Actionable
+        {
+            get
+            {
+                if (Status != HealthStatus.Ok) return true;
+                if (Action == null || !Action.IsFix) return false;
+                return Action.PartCount == 0 || Enumerable.Range(0, Action.PartCount).Any(Action.PartCanAct);
+            }
+        }
     }
 
     /// <summary>
@@ -37,6 +60,9 @@ namespace Sweepfella
     {
         // Most serious first: the hardware's own state, then what keeps failing, then what can be tidied up.
         public static readonly string[] Areas = { "basics", "failures", "speed", "remnants", "startup" };
+
+        /// <summary>The checks that report a figure rather than look for a problem; while all is well they belong in the summary.</summary>
+        public static readonly HashSet<string> Figures = new HashSet<string> { "free_space", "disks", "power_plan", "start_time", "resource_use" };
 
         internal const string ServicesPath = @"SYSTEM\CurrentControlSet\Services";
         const string RunPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -134,16 +160,17 @@ namespace Sweepfella
             try { found = check().ToList(); }
             catch (Exception)   // registry, WMI, event log and COM each fail in their own way; one broken check mustn't hide the rest
             {
-                all.Add(new HealthFinding { Id = id, Area = area, Found = L.T("health.unavailable") });
+                all.Add(new HealthFinding { Id = id, Area = area, Found = Capitalized(L.T("health.unavailable")), Empty = true });
                 return;
             }
-            if (found.Count == 0) found.Add(new HealthFinding { Found = L.T("health.none_found") });
+            if (found.Count == 0) found.Add(new HealthFinding { Found = L.T("health.none_found"), Empty = true });
             string[] tool;
             Tools.TryGetValue(id, out tool);
             foreach (var f in found)
             {
                 f.Id = id;
                 f.Area = area;
+                f.Found = Capitalized(f.Found);   // it stands alone in its column, whatever it was put together from
                 if (f.Action == null && tool != null && f.Status != HealthStatus.Ok)
                     f.Action = new HealthAction { Kind = HealthActionKind.Open, Label = "open_" + tool[0], Target = tool[1], Arguments = tool[2] };
             }

@@ -22,7 +22,7 @@ namespace Sweepfella
         const int SlowStartMs = 60000;                  // a start that takes a minute is worth a look
         const int DelayWorthNotingMs = 1000;            // what Windows blames for less than this isn't worth chasing
         const long BackgroundMemoryWorthNoting = 1L << 30;
-        const double BackgroundCpuWorthNoting = 5;      // percent of one core, averaged over the time it has been running
+        const double BackgroundCpuWorthNoting = 1;      // percent of the whole processor, averaged over the time it has been running
         const int ListedByMemory = 5;
 
         /// <summary>One event of the performance log, as name → value.</summary>
@@ -63,7 +63,7 @@ namespace Sweepfella
             try { return Timings(firstId, lastId); }
             catch (UnauthorizedAccessException) { }
             catch (EventLogException) { if (Elevation.IsAdmin()) throw; }
-            reason = new HealthFinding { Found = L.T("health.speed.needs_admin") };
+            reason = new HealthFinding { Found = L.T("health.speed.needs_admin"), Empty = true };
             return null;
         }
 
@@ -79,7 +79,7 @@ namespace Sweepfella
             var starts = TimingsOrReason(100, 100, out reason);
             if (reason != null) { yield return reason; yield break; }
             starts = starts.Where(t => t.Ms("BootTime") > 0 && t.Text("BootIsRebootAfterInstall") != "true").OrderByDescending(t => t.When).ToList();
-            if (starts.Count == 0) { yield return new HealthFinding { Found = L.T("health.start_time.none", SpeedDays) }; yield break; }
+            if (starts.Count == 0) { yield return new HealthFinding { Found = L.T("health.start_time.none", SpeedDays), Empty = true }; yield break; }
 
             var sorted = starts.Select(t => t.Ms("BootTime")).OrderBy(ms => ms).ToList();
             int typical = sorted[sorted.Count / 2];
@@ -93,6 +93,7 @@ namespace Sweepfella
             f.Details.Add(L.T("health.start_time.desktop", Seconds(last.Ms("MainPathBootTime"))));
             f.Details.Add(L.T("health.start_time.settling", Seconds(last.Ms("BootPostBootTime"))));
             if (last.Ms("BootNumStartupApps") > 0) f.Details.Add(L.T("health.start_time.apps", last.Ms("BootNumStartupApps")));
+            f.DetailsInSummary = true;
             if (f.Status == HealthStatus.Ok) f.Advice = L.T("health.start_time.ok.next");
             yield return f;
         }
@@ -165,13 +166,16 @@ namespace Sweepfella
             public DateTime Since = DateTime.MaxValue;
             public bool HasWindow, CpuKnown;
 
-            /// <summary>Percent of one processor core, averaged over the time it has been running.</summary>
+            /// <summary>
+            /// Percent of the whole processor, averaged over the time it has been running: the scale Task Manager
+            /// uses, where 100 is every core busy. Counted per core it goes past 100 as soon as two cores are used.
+            /// </summary>
             public double AverageCpu
             {
                 get
                 {
                     double elapsed = (DateTime.Now - Since).TotalSeconds;
-                    return CpuKnown && elapsed > 0 ? Cpu.TotalSeconds / elapsed * 100 : 0;
+                    return CpuKnown && elapsed > 0 ? Cpu.TotalSeconds / elapsed * 100 / Environment.ProcessorCount : 0;
                 }
             }
         }
@@ -182,6 +186,40 @@ namespace Sweepfella
         /// about them. A program with no window that still uses a lot is the kind worth a look.
         /// </summary>
         static IEnumerable<HealthFinding> ResourceUse()
+        {
+            var all = Usages();
+            Func<Usage, bool> heavy = u => !u.HasWindow && (u.Memory >= BackgroundMemoryWorthNoting
+                                           || ((DateTime.Now - u.Since).TotalMinutes >= 30 && u.AverageCpu >= BackgroundCpuWorthNoting));
+            var listed = all.Where(heavy).Concat(all.OrderByDescending(u => u.Memory).Take(ListedByMemory)).Distinct().OrderByDescending(u => u.Memory);
+            foreach (var u in listed)
+            {
+                bool flagged = heavy(u);
+                var f = new HealthFinding
+                {
+                    Status = flagged ? HealthStatus.Note : HealthStatus.Ok, Subject = u.Name, Bytes = u.Memory,
+                    Found = L.T(u.Processes == 1 ? "health.resource_use.one" : "health.resource_use.many", Bytes.Format(u.Memory), u.Processes)
+                          + (u.CpuKnown && u.AverageCpu >= 0.5 ? "  ·  " + L.T("health.resource_use.cpu", u.AverageCpu.ToString(u.AverageCpu < 10 ? "0.#" : "0", L.Culture)) : "")
+                          + "  ·  " + L.T(u.HasWindow ? "health.resource_use.window" : "health.resource_use.background"),
+                };
+                if (u.Maker.Length > 0) f.Details.Add(u.Maker);
+                foreach (var part in u.Includes.OrderByDescending(i => i.Value))
+                    f.Details.Add(L.T("health.resource_use.includes", part.Key, Bytes.Format(part.Value)));
+                if (u.CpuKnown) f.Details.Add(L.T("health.resource_use.since", When(u.Since), Duration(u.Cpu)));
+                if (u.Path != null) f.Details.Add(u.Path);
+                f.Advice = L.T(flagged ? "health.resource_use.heavy.next" : u.HasWindow ? "health.resource_use.open.next" : "health.resource_use.light.next");
+                OfferOwner(f, u.Path);
+                yield return f;
+            }
+        }
+
+        /// <summary>The programs using the most memory right now, largest first: quick enough (well under a second) to ask every few seconds.</summary>
+        public static List<KeyValuePair<string, long>> MemoryByProgram(int count)
+        {
+            return Usages().OrderByDescending(u => u.Memory).Take(count).Select(u => new KeyValuePair<string, long>(u.Name, u.Memory)).ToList();
+        }
+
+        /// <summary>Every program that isn't Windows' own, with what all its processes use together.</summary>
+        static List<Usage> Usages()
         {
             // Every process that isn't Windows' own, with what it uses.
             var running = new Dictionary<int, Running>();
@@ -239,29 +277,7 @@ namespace Sweepfella
                 }
             }
 
-            var all = groups.Values.ToList();
-            Func<Usage, bool> heavy = u => !u.HasWindow && (u.Memory >= BackgroundMemoryWorthNoting
-                                           || ((DateTime.Now - u.Since).TotalMinutes >= 30 && u.AverageCpu >= BackgroundCpuWorthNoting));
-            var listed = all.Where(heavy).Concat(all.OrderByDescending(u => u.Memory).Take(ListedByMemory)).Distinct().OrderByDescending(u => u.Memory);
-            foreach (var u in listed)
-            {
-                bool flagged = heavy(u);
-                var f = new HealthFinding
-                {
-                    Status = flagged ? HealthStatus.Note : HealthStatus.Ok, Subject = u.Name,
-                    Found = L.T(u.Processes == 1 ? "health.resource_use.one" : "health.resource_use.many", Bytes.Format(u.Memory), u.Processes)
-                          + (u.CpuKnown && u.AverageCpu >= 1 ? "  ·  " + L.T("health.resource_use.cpu", u.AverageCpu.ToString("0", L.Culture)) : "")
-                          + "  ·  " + L.T(u.HasWindow ? "health.resource_use.window" : "health.resource_use.background"),
-                };
-                if (u.Maker.Length > 0) f.Details.Add(u.Maker);
-                foreach (var part in u.Includes.OrderByDescending(i => i.Value))
-                    f.Details.Add(L.T("health.resource_use.includes", part.Key, Bytes.Format(part.Value)));
-                if (u.CpuKnown) f.Details.Add(L.T("health.resource_use.since", When(u.Since), Duration(u.Cpu)));
-                if (u.Path != null) f.Details.Add(u.Path);
-                f.Advice = L.T(flagged ? "health.resource_use.heavy.next" : u.HasWindow ? "health.resource_use.open.next" : "health.resource_use.light.next");
-                OfferOwner(f, u.Path);
-                yield return f;
-            }
+            return groups.Values.ToList();
         }
 
         sealed class Running

@@ -16,13 +16,16 @@ shows the most it could free and measures what was actually freed afterwards).
 Also as administrator: Windows' servicing logs and, off by default, older versions of drivers in the driver store
 (Windows refuses to delete one a device still uses) and compacting WSL and Docker disks, which shuts WSL down and gives
 back the space freed inside Linux. The last two warn in red before doing anything.
+Off by default as well: the installers that games from Steam, Epic Games, GOG, EA, Ubisoft Connect and Battle.net carry along
+(Visual C++, DirectX, .NET… in `_CommonRedist` or `Redist` folders). Only installer files go; a folder that also holds
+a program that isn't an installer is left alone, and so are Steam games never started, which still need them.
 **All**, **None** and **Recommended** above the list check categories in one click.
 Expand any category with its arrow to see exactly what it would delete (each Recycle Bin item, each file or folder) and
 uncheck what you want to keep. Analyze first, confirm, then clean. Temporary files from the last 24 hours are kept by default so running installers don't break.
 Freed space is counted towards a lifetime total; for uninstalls it's measured as the free space each drive actually
 gained, so it reflects the real size rather than the size the program claims.
 
-**Programs**
+**Uninstall › Programs**
 An uninstaller that explains what each entry is. For Visual C++ and .NET runtimes it goes further:
 
 - Detects runtimes **superseded** by a newer version of the same family (e.g. VC++ 2013 12.0.30501 → 12.0.40664;
@@ -31,7 +34,7 @@ An uninstaller that explains what each entry is. For Visual C++ and .NET runtime
   to show which programs actually use each runtime, per architecture, ignoring programs that bundle their own copy.
 - Flags .NET versions that are out of support.
 
-**Leftovers**
+**Uninstall › Leftovers**
 Finds folders in AppData (Roaming, Local, LocalLow), ProgramData, Program Files and your Steam libraries that no
 installed program, service, running process, shortcut or driver accounts for — what uninstallers leave behind,
 including the mods and shader caches of games you've uninstalled from Steam. Folders shared by several programs are
@@ -51,7 +54,7 @@ Windows silently destroying it. Folders you mark as ignored never show up again.
 
 Sweepfella never installs anything and keeps no data outside its own folder. The only file it may create is
 `Sweepfella.ini`, next to `Sweepfella.exe`, and only once you change something (language, window size, which Cleanup
-categories you check, ignored folders) or free some space. Deleting both files removes Sweepfella completely. Give it its own folder, such as
+categories you check, ignored folders, live updates of the Health summary) or free some space. Deleting both files removes Sweepfella completely. Give it its own folder, such as
 `Documents\Sweepfella`; in a read-only folder like Program Files it still works, it just can't remember anything.
 
 The About dialog shows where the settings live, how much space Sweepfella has freed so far, and a
@@ -88,11 +91,14 @@ From WSL:
 ./build.sh --console  # bin/Sweepfella-console.exe — same app with a console, for the read-only report modes below
 ```
 
-**Health › System**
+**Health › Summary and Findings**
 Looks for what makes a Windows installation feel older than it is, as general patterns rather than a list of known
 products: scheduled tasks, services, drivers and right-click extensions left behind by removed programs; everything
 that starts with the PC, grouped by maker; drivers, services, programs and components that fail again and again;
 shutdowns without warning; plus disk health, TRIM, free space and the power plan. Each result explains what it is and what to do.
+**Summary** holds the figures that only inform (free space, disks, the power plan, how long a start takes, where the
+memory is) as plain "name: value" lines to read, the way dxdiag lays a system out. **Findings** lists every check that
+looks for problems, including the ones that found none; a figure moves there when it needs a look (a disk running out of space).
 
 Where the fix is safe and can be undone, a button does it: deleting a task, service or menu extension whose file is
 gone, removing leftover startup switches (each saved first as a `.reg` or `.xml` in `Sweepfella-backups` next to the
@@ -104,9 +110,10 @@ Repeated failures come with a diagnosis instead of a count: whether the device w
 whose it is (one that fails on every start can be set to Manual, with a backup), whether a crash is in the program, in a
 driver or in an add-on placed next to it, and whether a component that doesn't answer belongs to a program or to
 Windows. When the culprit is an installed program, the button shows it in the Programs tab.
-**What slows it down** reads Windows' own timing of every start and shutdown (how long it takes, and which program,
+**Startup performance** reads Windows' own timing of every start and shutdown (how long it takes, and which program,
 service, driver or device Windows blames for the delay; administrator only) and lists what uses the most memory and
-processor now, pointing out what does so with no window open.
+processor now, pointing out what does so with no window open. Processor use is a percentage of the whole processor,
+as in Task Manager.
 
 **Health › Registry**
 Checks registry settings that malware is known to change: blocked Task Manager, Registry Editor or command prompt,
@@ -123,7 +130,7 @@ Sweepfella-console.exe --details     # the same, item by item
 Sweepfella-console.exe --programs    # installed programs, runtime status and dependencies
 Sweepfella-console.exe --leftovers   # leftover folders
 Sweepfella-console.exe --registry    # Health › Registry checks
-Sweepfella-console.exe --health      # Health › System checks
+Sweepfella-console.exe --health      # Health checks (findings and summary together)
 Sweepfella-console.exe --inspect <folder>   # clues about who owns a folder
 ```
 

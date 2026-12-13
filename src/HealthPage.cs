@@ -9,7 +9,8 @@ namespace Sweepfella
 {
     /// <summary>
     /// What ages a Windows installation: remnants that still load, startup programs, repeated failures and build-up.
-    /// Read-only for now: it explains each finding and what to do about it, and changes nothing.
+    /// Lists what the checks that look for problems found, each with its explanation and its fix; figures that
+    /// only inform go to HealthSummaryPage, which shares this page's scan.
     /// </summary>
     sealed class HealthPage : UserControl
     {
@@ -23,9 +24,14 @@ namespace Sweepfella
         readonly Button act;
         /// <summary>Asks for a program (by its registry path) to be shown in the Programs tab.</summary>
         public event Action<string> ShowProgram;
+        /// <summary>A scan began, and ended with these findings (null if it failed) and this one-line summary.</summary>
+        public event Action ScanStarted;
+        public event Action<List<HealthFinding>, string> Scanned;
 
         readonly bool isAdmin;   // without it the tab is read-only: everything is reported, nothing can be ticked or fixed
         bool busy;
+        bool loaded, scanStarted;
+        List<HealthFinding> waiting;   // scanned for the summary before this page was ever shown
 
         /// <summary>A finding's row. One made of several parts expands into a row per part, each with its own checkbox.</summary>
         sealed class Node
@@ -70,8 +76,8 @@ namespace Sweepfella
         {
             this.isAdmin = isAdmin;
             Dock = DockStyle.Fill;
-            list.Columns.Add(L.T("health.col.check"), 300);
-            list.Columns.Add(L.T("health.col.status"), 90);
+            list.Columns.Add(L.T("health.col.check"), 280);
+            list.Columns.Add(L.T("health.col.status"), 130);   // the longest status, in bold, has to fit
             list.Columns.Add(L.T("health.col.found"), 360);
             list.SelectedIndexChanged += (s, e) => ShowDetails();
             list.Resize += (s, e) => Ui.FillColumn(list);
@@ -130,29 +136,48 @@ namespace Sweepfella
             Ui.ScaleColumns(list);
             Ui.FillColumn(list);
             Ui.DockDetailsPane(split, 210);
-            await ScanAsync();   // a few seconds: event logs and the driver store
+            loaded = true;
+            if (waiting != null) Fill(waiting);
+            waiting = null;
+            if (!scanStarted) await ScanAsync();   // a few seconds: event logs and the driver store
+        }
+
+        /// <summary>Scans unless a scan was already run or is running: whichever Health tab opens first starts it.</summary>
+        public async void EnsureScanned()
+        {
+            if (!scanStarted) await ScanAsync();
+        }
+
+        public async void CheckAgain()
+        {
+            if (!busy) await ScanAsync();
         }
 
         async Task ScanAsync()
         {
-            busy = true;
+            busy = scanStarted = true;
             check.Enabled = act.Enabled = false;
             status.Text = L.T("health.checking");
-            List<HealthFinding> findings;
+            if (ScanStarted != null) ScanStarted();
+            List<HealthFinding> findings = null;
             try { findings = await Task.Run(() => HealthScanner.Scan()); }
             finally
             {
                 busy = false;
                 check.Enabled = true;
+                if (findings == null && Scanned != null && !IsDisposed) Scanned(null, "");
             }
             if (IsDisposed) return;
-            Fill(findings);
+            if (loaded) Fill(findings); else waiting = findings;
             int changed = findings.Count(f => f.Status == HealthStatus.Attention), unusual = findings.Count(f => f.Status == HealthStatus.Note);
             status.Text = changed + unusual == 0 ? L.T("health.summary_ok", findings.Count) : L.T("health.summary", changed, unusual, findings.Count);
+            if (Scanned != null) Scanned(findings, status.Text);
         }
 
-        void Fill(List<HealthFinding> findings)
+        /// <summary>Lists the results of every check that looks for problems; plain figures are the summary's.</summary>
+        void Fill(List<HealthFinding> all)
         {
+            var findings = all.Where(f => !f.InSummary).ToList();
             var selected = SelectedNode() != null ? Key(SelectedNode().Finding) : null;
             int scrolled = GetScrollPos(list.Handle, 1 /* SB_VERT */);   // refilling would jump back to the top
             list.SaveGroupStates();
@@ -334,7 +359,7 @@ namespace Sweepfella
             if (term != null) webSearch.Text = L.T("leftovers.search_web", term);
             if (SelectedNode() == null)
             {
-                details.Text = L.T("health.details.hint");
+                details.Text = L.T(nodes.Count == 0 && !busy && scanStarted ? "health.details.nothing" : "health.details.hint");
                 return;
             }
             var f = SelectedNode().Finding;

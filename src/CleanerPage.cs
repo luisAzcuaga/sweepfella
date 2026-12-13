@@ -13,7 +13,7 @@ namespace Sweepfella
 {
     sealed class CleanerPage : UserControl
     {
-        const int ColFiles = 1, ColSize = 2, ColState = 3;
+        const int ColSize = 1, ColState = 2;
 
         /// <summary>A category row. Expanding it lists what it would delete as child rows the user can uncheck.</summary>
         sealed class Node
@@ -85,9 +85,8 @@ namespace Sweepfella
             nodes = Catalog.Build().Select((c, i) => new Node { Category = c, Order = i }).ToList();
 
             list.Columns.Add(L.T("cleaner.col.category"), 280);
-            list.Columns.Add(L.T("cleaner.col.files"), 90, HorizontalAlignment.Right);
-            list.Columns.Add(L.T("cleaner.col.size"), 100, HorizontalAlignment.Right);
-            list.Columns.Add(L.T("cleaner.col.state"), 260);
+            list.Columns.Add(L.T("cleaner.col.size"), 170);   // "164 MB (15 files)": the count is a detail of the size, not a column
+            list.Columns.Add(L.T("cleaner.col.state"), 280);
             list.ToggleRequested = ToggleCheck;
             list.ExpandRequested = item => { var n = item.Tag as Node; if (n != null) Toggle(n); };
             list.ParentOf = item => { var c = item.Tag as Child; return c == null ? null : c.Node.Item; };
@@ -163,7 +162,7 @@ namespace Sweepfella
                     list.Groups.Add(g);
                 }
                 bool locked = Locked(c);
-                n.Item = new ListViewItem(new[] { c.Name, "", "", locked ? LockReason(c) : "" }, g)
+                n.Item = new ListViewItem(new[] { c.Name, "", locked ? LockReason(c) : "" }, g)
                 {
                     Tag = n,
                     Checked = !locked && WantedAtStart(c),
@@ -213,6 +212,13 @@ namespace Sweepfella
 
         /// <summary>Restore points have no size until they're deleted (Windows doesn't report one).</summary>
         static string SizeText(Category c, long bytes) { return c.SizeUnknown && bytes == 0 ? "—" : Bytes.Format(bytes); }
+
+        /// <summary>The size with how many files make it up. Where the size isn't known the count isn't of files, and is left out.</summary>
+        static string SizeText(Category c, long bytes, int files)
+        {
+            string size = SizeText(c, bytes);
+            return c.SizeUnknown || files == 0 ? size : L.T(files == 1 ? "cleaner.size_file" : "cleaner.size_files", size, files);
+        }
 
         // ---- Quick selection: all, none, or the categories checked at startup ----
 
@@ -305,7 +311,7 @@ namespace Sweepfella
                 RemoveChildren(n);
                 foreach (var e in n.Expanded ? entries : new List<Entry>())
                 {
-                    var item = new ListViewItem(new[] { e.Name, cat.SizeUnknown ? "" : e.Files.ToString("N0"), SizeText(cat, e.Bytes), Where(e) }, n.Item.Group)
+                    var item = new ListViewItem(new[] { e.Name, SizeText(cat, e.Bytes, e.Files), Where(e) }, n.Item.Group)
                     {
                         Tag = new Child { Node = n, Entry = e, Order = n.Children.Count },
                         IndentCount = 1,
@@ -481,8 +487,7 @@ namespace Sweepfella
             var only = n.Item.Checked ? n.Selection() : null;
             var picked = only == null ? n.Entries : n.Entries.Where(e => only.Contains(e.Path)).ToList();
             var r = new Result { Files = picked.Sum(e => e.Files), Bytes = picked.Sum(e => e.Bytes) };
-            n.Item.SubItems[ColFiles].Text = r.Files.ToString("N0");
-            n.Item.SubItems[ColSize].Text = SizeText(n.Category, r.Bytes);
+            n.Item.SubItems[ColSize].Text = SizeText(n.Category, r.Bytes, r.Files);
             lastScan[n.Category] = r;
         }
 
@@ -604,7 +609,6 @@ namespace Sweepfella
             progress.Value = 0;
             foreach (var n in picked)
             {
-                n.Item.SubItems[ColFiles].Text = "";
                 n.Item.SubItems[ColSize].Text = "";
                 n.Item.SubItems[ColState].Text = queued;
             }
@@ -653,8 +657,7 @@ namespace Sweepfella
                     catch (Exception) { remaining = new Result { Files = r.Failed }; }
                 }
                 if (doClean && (n.Expanded || only != null)) await ReloadAsync(n);
-                item.SubItems[ColFiles].Text = remaining.Files.ToString("N0");
-                item.SubItems[ColSize].Text = SizeText(cat, remaining.Bytes);
+                item.SubItems[ColSize].Text = SizeText(cat, remaining.Bytes, remaining.Files);
                 lastScan[cat] = remaining;
                 if (doClean)
                 {
