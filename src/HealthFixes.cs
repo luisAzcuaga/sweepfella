@@ -23,14 +23,15 @@ namespace Sweepfella
         }
     }
 
-    /// <summary>One entry of a list variable (PATH and the like) that repeats another one.</summary>
+    /// <summary>One thing to take out of the environment: an entry of a list variable (PATH and the like), or a whole variable.</summary>
     public sealed class PathEntry
     {
         public RegistryHive Hive;
         public string Name;          // the variable
-        public int Index;            // its place among the value's ';'-separated pieces
+        public int Index;            // its place among the value's ';'-separated pieces; -1 for the whole variable
         public string Raw;           // the piece, exactly as stored
         public string ValueAtScan;   // the whole value it was found in: if that has changed since, nothing is touched
+        public string Reason;        // why it may go, checked again before it does: missing, duplicate or personal
     }
 
     /// <summary>Something that starts with Windows and how it can be switched off, if it can.</summary>
@@ -52,6 +53,8 @@ namespace Sweepfella
         public bool CanAct = true;
         public int Rank;   // for parts that are listed in an order of their own
         public object Source;   // what the scanner read it from, when the finding's details need it
+        public PathEntry Edit;  // for a part the button removes on its own: what to take out
+        public string Confirm;  // and what the confirmation says will happen
     }
 
     /// <summary>What the Health tab can do about a finding: a fix that can be undone, or a shortcut to the right tool.</summary>
@@ -64,7 +67,9 @@ namespace Sweepfella
         public bool Elevated;         // a tool that only lets its settings be changed when started as administrator
         public readonly List<StartupSwitch> Switches = new List<StartupSwitch>();
         public readonly List<StartupEntry> Entries = new List<StartupEntry>();
-        public readonly List<PathEntry> PathEntries = new List<PathEntry>();
+        /// <summary>Acts on the one part that is selected, never on several: no checkboxes, one change per confirmation.</summary>
+        public bool OnePart;
+        public HealthAction Fallback;   // with OnePart: what the button does while no part that can be acted on is selected
         public readonly List<HealthPart> Parts = new List<HealthPart>();   // same order as the list they describe
         /// <summary>Removing a driver can't be undone and has no backup: the confirmation says so in red.</summary>
         public bool Irreversible { get { return Kind == HealthActionKind.RemoveDriver; } }
@@ -116,7 +121,7 @@ namespace Sweepfella
                 case HealthActionKind.DisableStartup: return Disable(action.Entries.Where((e, i) => picked(i) && e.CanDisable).ToList());
                 case HealthActionKind.RemoveDriver: return RemoveDriver(action.Target);
                 case HealthActionKind.ManualService: return ManualService(action.Target);
-                case HealthActionKind.RemovePathEntries: return RemovePathEntries(action.PathEntries.Where((e, i) => picked(i)).ToList());
+                case HealthActionKind.RemovePathEntries: return RemovePathEntries(action.Parts.Where((p, i) => picked(i) && p.CanAct && p.Edit != null).Select(p => p.Edit).ToList());
             }
             throw new InvalidOperationException();
         }
@@ -322,52 +327,63 @@ namespace Sweepfella
         const string MachineEnvironment = @"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 
         /// <summary>
-        /// Takes repeated entries out of list variables, leaving every other piece of the value as it was. Nothing is
-        /// written unless each value is still what the scan saw and each folder removed is still listed by a copy that
-        /// stays. The whole environment key is saved first as a .reg file.
+        /// Takes one entry out of a list variable, leaving every other piece of the value as it was, or deletes a
+        /// variable. Nothing is written unless the value is still what the scan saw and the reason the entry may go
+        /// still holds. The whole environment key is saved first as a .reg file.
         /// </summary>
         static FixResult RemovePathEntries(List<PathEntry> entries)
         {
             var result = new FixResult();
             bool admin = Elevation.IsAdmin();
-            // Machine first: what stays there also covers the user's copies of PATH.
-            foreach (var group in entries.GroupBy(e => new { e.Hive, e.Name }).OrderBy(g => g.Key.Hive == RegistryHive.LocalMachine ? 0 : 1))
+            foreach (var e in entries)
             {
-                bool machine = group.Key.Hive == RegistryHive.LocalMachine;
-                if (machine && !admin) { result.NeedAdmin += group.Count(); continue; }
+                bool machine = e.Hive == RegistryHive.LocalMachine;
+                if (machine && !admin) { result.NeedAdmin++; continue; }
                 string path = machine ? MachineEnvironment : UserEnvironment;
-                using (var baseKey = RegistryKey.OpenBaseKey(group.Key.Hive, RegistryView.Registry64))
+                using (var baseKey = RegistryKey.OpenBaseKey(e.Hive, RegistryView.Registry64))
                 using (var key = baseKey.OpenSubKey(path, true))
                 {
-                    string value = key == null ? null : key.GetValue(group.Key.Name, null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
-                    if (value == null || group.Any(e => e.ValueAtScan != value)) throw new InvalidOperationException(L.T("health.fix.changed"));
-                    var kind = key.GetValueKind(group.Key.Name);
+                    string value = key == null ? null : key.GetValue(e.Name, null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+                    if (value == null || value != e.ValueAtScan) throw new InvalidOperationException(L.T("health.fix.changed"));
+                    var kind = key.GetValueKind(e.Name);
                     bool expandable = kind == RegistryValueKind.ExpandString;
-                    var pieces = value.Split(';');
-                    var gone = new HashSet<int>(group.Select(e => e.Index));
-                    if (group.Any(e => e.Index >= pieces.Length || pieces[e.Index] != e.Raw)) throw new InvalidOperationException(L.T("health.fix.changed"));
-
-                    var staying = new HashSet<string>(Enumerable.Range(0, pieces.Length).Where(i => !gone.Contains(i)).Select(i => HealthScanner.FolderOf(pieces[i], expandable)).Where(f => f != null));
-                    // The user's PATH comes after the machine's, so a folder the machine lists is still found.
-                    if (!machine && group.Key.Name.Equals("Path", StringComparison.OrdinalIgnoreCase))
-                        using (var machineBase = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
-                        using (var machineKey = machineBase.OpenSubKey(MachineEnvironment))
+                    string left = null;   // what the variable holds afterwards; null when it is deleted
+                    if (e.Index < 0)
+                    {
+                        if (!HealthScanner.Gone(HealthScanner.FolderOf(value, expandable) ?? "")) throw new InvalidOperationException(L.T("health.fix.changed"));
+                    }
+                    else
+                    {
+                        var pieces = value.Split(';');
+                        if (e.Index >= pieces.Length || pieces[e.Index] != e.Raw) throw new InvalidOperationException(L.T("health.fix.changed"));
+                        string folder = HealthScanner.FolderOf(e.Raw, expandable);
+                        var rest = pieces.Where((p, i) => i != e.Index).ToList();
+                        bool isPath = e.Name.Equals("Path", StringComparison.OrdinalIgnoreCase);
+                        bool still;
+                        switch (e.Reason)
                         {
-                            string machinePath = machineKey == null ? null : machineKey.GetValue("Path", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
-                            bool expands = machinePath != null && machineKey.GetValueKind("Path") == RegistryValueKind.ExpandString;
-                            foreach (var piece in (machinePath ?? "").Split(';'))
-                            {
-                                string folder = HealthScanner.FolderOf(piece, expands);
-                                if (folder != null) staying.Add(folder);
-                            }
+                            case "missing": still = folder != null && HealthScanner.Gone(folder); break;
+                            case "duplicate":   // another copy stays: here, or for the user's PATH in the machine's, which is searched first
+                                still = folder != null && (rest.Any(p => HealthScanner.FolderOf(p, expandable) == folder) || (!machine && isPath && Folders(RegistryHive.LocalMachine, "Path").Contains(folder)));
+                                break;
+                            case "personal":    // the user it belongs to still has it in their own PATH
+                                still = folder != null && machine && isPath && Folders(RegistryHive.CurrentUser, "Path").Contains(folder);
+                                break;
+                            default: still = false; break;
                         }
-                    if (gone.Any(i => !staying.Contains(HealthScanner.FolderOf(pieces[i], expandable) ?? ""))) throw new InvalidOperationException(L.T("health.fix.changed"));
+                        if (!still || rest.Count == 0) throw new InvalidOperationException(L.T("health.fix.changed"));
+                        left = string.Join(";", rest);
+                    }
 
-                    result.Backup = NewBackup("environment", group.Key.Name + (machine ? "" : " (user)"), ".reg");
+                    result.Backup = NewBackup("environment", e.Name + (machine ? "" : " (user)"), ".reg");
                     ExportKey((machine ? @"HKLM\" : @"HKCU\") + path, result.Backup);
-                    try { key.SetValue(group.Key.Name, string.Join(";", pieces.Where((p, i) => !gone.Contains(i))), kind); }
+                    try
+                    {
+                        if (left == null) key.DeleteValue(e.Name);
+                        else key.SetValue(e.Name, left, kind);
+                    }
                     catch (Exception) { Discard(result.Backup); throw; }
-                    result.Done += gone.Count;
+                    result.Done++;
                 }
             }
             if (result.Done > 0)
@@ -377,6 +393,18 @@ namespace Sweepfella
                 SendMessageTimeout(new IntPtr(0xFFFF), 0x001A, IntPtr.Zero, "Environment", 0x0002, 3000, out ignored);
             }
             return result;
+        }
+
+        /// <summary>The folders a list variable holds right now.</summary>
+        static HashSet<string> Folders(RegistryHive hive, string name)
+        {
+            using (var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64))
+            using (var key = baseKey.OpenSubKey(hive == RegistryHive.LocalMachine ? MachineEnvironment : UserEnvironment))
+            {
+                string value = key == null ? null : key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+                bool expandable = value != null && key.GetValueKind(name) == RegistryValueKind.ExpandString;
+                return new HashSet<string>((value ?? "").Split(';').Select(p => HealthScanner.FolderOf(p, expandable)).Where(f => f != null));
+            }
         }
 
         [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]

@@ -110,7 +110,7 @@ namespace Sweepfella
             catch (Exception) { return false; }
         }
 
-        static bool Gone(string path)
+        internal static bool Gone(string path)
         {
             if (!RootedPath.IsMatch(path) || !OnFixedDrive(path)) return false;
             try { return !Directory.Exists(path) && !File.Exists(path); }
@@ -120,16 +120,44 @@ namespace Sweepfella
         // The most serious first.
         static readonly string[] Reasons = { "writable", "creatable", "personal", "relative", "missing", "undefined", "not_expanded" };
 
-        /// <summary>One entry of a variable as a row under its finding: the entry, then what is wrong with it and where it is.</summary>
+        /// <summary>One ';'-separated piece of a variable's value: as stored, and as programs get it.</summary>
+        sealed class Piece
+        {
+            public EnvVar Var;
+            public int Index;
+            public string Raw, Text;
+        }
+
+        static List<Piece> Pieces(EnvVar v)
+        {
+            var raw = v.Raw.Split(';');
+            return Enumerable.Range(0, raw.Length)
+                .Select(i => new Piece { Var = v, Index = i, Raw = raw[i], Text = (v.Expandable ? Environment.ExpandEnvironmentVariables(raw[i]) : raw[i]).Trim().Trim('"').Trim() })
+                .Where(p => p.Text.Length > 0).ToList();
+        }
+
+        /// <summary>One entry of a variable as a row under its finding: the entry, then where it is and what is wrong with it.</summary>
         static HealthPart EntryLine(EnvVar v, string entry, string reason)
         {
             return new HealthPart { Name = entry, Info = L.T("health.env.entry", Capitalized(L.T("health.env.reason." + reason)), v.Name, v.Scope), CanAct = false, Rank = Array.IndexOf(Reasons, reason), Source = v };
         }
 
         /// <summary>
-        /// A finding whose entries show as rows under it. There is nothing to tick: they are dealt with in Windows'
-        /// own dialog, which the button opens.
+        /// Makes a row something the button can remove: that one piece of the value, or the whole variable when the
+        /// piece is all there is to it. A quoted value may hold a ';' of its own, and then the pieces aren't the
+        /// entries: those are left for the user to edit.
         /// </summary>
+        static HealthPart Removable(HealthPart part, EnvVar v, int index, string raw, string reason, bool whole)
+        {
+            part.Edit = new PathEntry
+            {
+                Hive = v.Machine ? RegistryHive.LocalMachine : RegistryHive.CurrentUser, Name = v.Name, Index = whole ? -1 : index, Raw = raw, ValueAtScan = v.Raw, Reason = reason,
+            };
+            part.CanAct = whole || !v.Raw.Contains("\"");
+            part.Confirm = whole ? L.T("health.env.confirm.variable", v.Name, v.Scope, v.Raw) : L.T("health.env.confirm.piece", raw.Trim(), v.Name, v.Scope);
+            return part;
+        }
+
         /// <summary>
         /// Windows' own dialog for editing variables. Its system half is greyed out unless it is started as
         /// administrator, so that is how it is started when a system variable is what needs editing.
@@ -139,11 +167,19 @@ namespace Sweepfella
             return new HealthAction { Kind = HealthActionKind.Open, Label = "open_environment", Target = "rundll32.exe", Arguments = "sysdm.cpl,EditEnvironmentVariables", Elevated = system };
         }
 
-        static HealthFinding EntriesFinding(string found, List<HealthPart> entries)
+        /// <summary>
+        /// A finding whose entries show as rows under it. Nothing is ticked: the button removes the one selected row
+        /// that can be removed, and with any other row selected it opens Windows' dialog.
+        /// </summary>
+        static HealthFinding EntriesFinding(HealthStatus status, string found, List<HealthPart> entries)
         {
-            var action = EnvironmentDialog(entries.Any(p => ((EnvVar)p.Source).Machine));
+            var action = new HealthAction
+            {
+                Kind = HealthActionKind.RemovePathEntries, Label = "remove_entry", OnePart = true,
+                Fallback = EnvironmentDialog(entries.Any(p => ((EnvVar)p.Source).Machine)),
+            };
             action.Parts.AddRange(entries.OrderBy(p => p.Rank));   // a stable sort: within a reason, the order they are searched in
-            var f = new HealthFinding { Status = HealthStatus.Note, Found = found, Action = action };
+            var f = new HealthFinding { Status = status, Found = found, Action = action };
             f.Details.AddRange(entries.Select(p => ((EnvVar)p.Source).KeyLine).Distinct());
             return f;
         }
@@ -153,7 +189,8 @@ namespace Sweepfella
         /// <summary>
         /// In PATH and in every other variable that holds paths: folders and files that no longer exist, and %NAME%
         /// that never gets replaced (the variable isn't defined, or the value is stored as plain text). Whether a
-        /// variable holds paths is read from its value, not from a list of names.
+        /// variable holds paths is read from its value, not from a list of names. What doesn't exist can be removed:
+        /// the entry from its list, or the variable itself when that path is all it holds.
         /// </summary>
         static IEnumerable<HealthFinding> EnvironmentRemnants()
         {
@@ -163,19 +200,23 @@ namespace Sweepfella
             {
                 // What the next check reports with its own explanation isn't repeated here.
                 if (system.ContainsKey(v.Name) || LoadedFiles.Contains(v.Name) || v.Name.Equals(LogonScript, StringComparison.OrdinalIgnoreCase)) continue;
-                var entries = Entries(v.Value);
-                if (!HoldsPaths(v, entries)) continue;
-                foreach (var e in entries.Distinct(StringComparer.OrdinalIgnoreCase))
+                if (!HoldsPaths(v, Entries(v.Value))) continue;
+                var pieces = Pieces(v);
+                foreach (var p in pieces)
                 {
+                    string e = p.Text;
                     if (StartsWithVariable.IsMatch(e)) { lines.Add(EntryLine(v, e, v.Expandable ? "undefined" : "not_expanded")); continue; }
                     if (!RootedPath.IsMatch(e)) continue;   // a relative PATH entry is the next check's
                     if (!Gone(e)) continue;
                     // "C:\tools\editor.exe --wait" is a command, not a path that went missing.
-                    bool command = Enumerable.Range(0, e.Length).Any(i => e[i] == ' ' && File.Exists(e.Substring(0, i)));
-                    if (!command) lines.Add(EntryLine(v, e, "missing"));
+                    if (Enumerable.Range(0, e.Length).Any(i => e[i] == ' ' && File.Exists(e.Substring(0, i)))) continue;
+                    var line = EntryLine(v, e, "missing");
+                    if (pieces.Count > 1) Removable(line, v, p.Index, p.Raw, "missing", false);
+                    else if (!v.IsPath) Removable(line, v, p.Index, p.Raw, "missing", true);   // a PATH is never deleted
+                    lines.Add(line);
                 }
             }
-            if (lines.Count > 0) yield return EntriesFinding(L.T("health.env_missing.found", lines.Count), lines);
+            if (lines.Count > 0) yield return EntriesFinding(HealthStatus.Note, L.T("health.env_missing.found", lines.Count), lines);
         }
 
         static bool HoldsPaths(EnvVar v, List<string> entries)
@@ -204,8 +245,8 @@ namespace Sweepfella
         }
 
         /// <summary>
-        /// The same folder more than once in a list of folders. Harmless, so the finding stays OK; the extra copies
-        /// can be removed. The user's PATH is searched after the machine's, as one list.
+        /// The same folder more than once in a list of folders. Harmless, so the finding stays OK; an extra copy can
+        /// be removed, one at a time. The user's PATH is searched after the machine's, as one list.
         /// </summary>
         static IEnumerable<HealthFinding> EnvironmentDuplicates()
         {
@@ -227,83 +268,53 @@ namespace Sweepfella
                 else lists.Add(segments);
             }
 
-            var action = new HealthAction { Kind = HealthActionKind.RemovePathEntries, Label = "remove_duplicates" };
+            var rows = new List<HealthPart>();
+            var keys = new List<string>();
             foreach (var list in lists)
             {
                 MarkCopies(list);
                 foreach (var s in list.Where(s => s.SameAs != null))
                 {
-                    action.PathEntries.Add(new PathEntry { Hive = s.Var.Machine ? RegistryHive.LocalMachine : RegistryHive.CurrentUser, Name = s.Var.Name, Index = s.Index, Raw = s.Raw, ValueAtScan = s.Var.Raw });
-                    string same = s.Blocker != null ? L.T("health.env_duplicate.blocked", s.SameAs.Raw.Trim(), s.Blocker.Raw.Trim())
-                                : s.SameAs.Var == s.Var ? L.T("health.env_duplicate.same", s.SameAs.Raw.Trim())
-                                : L.T("health.env_duplicate.same_in", s.SameAs.Raw.Trim(), s.SameAs.Var.Scope);
-                    // A quoted entry may hold a ';' of its own, and then the pieces aren't the entries: left for the user to edit.
-                    action.Parts.Add(new HealthPart { Name = s.Raw.Trim(), Info = L.T("health.env.entry", same, s.Var.Name, s.Var.Scope), CanAct = s.Blocker == null && !s.Var.Raw.Contains("\"") });
+                    string kept = s.SameAs.Raw.Trim();
+                    string same = s.Blocker == null ? (s.SameAs.Var == s.Var ? L.T("health.env_duplicate.same", kept) : L.T("health.env_duplicate.same_in", kept, s.SameAs.Var.Scope))
+                                : L.T(s.Blocker.SameAs != null && s.Blocker.Blocker == null ? "health.env_duplicate.after" : "health.env_duplicate.blocked", kept, s.Blocker.Raw.Trim());
+                    var row = new HealthPart { Name = s.Raw.Trim(), Info = L.T("health.env.entry", same, s.Var.Name, s.Var.Scope), CanAct = false, Source = s.Var };
+                    if (s.Blocker == null) Removable(row, s.Var, s.Index, s.Raw, "duplicate", false);
+                    rows.Add(row);
+                    keys.Add(s.SameAs.Var.KeyLine);
                 }
             }
-            if (action.Parts.Count == 0) yield break;
-            if (!action.Parts.Any(p => p.CanAct))
-            {
-                // Nothing here can be removed for the user, so the button leads to where they can do it themselves.
-                var dialog = EnvironmentDialog(action.PathEntries.Any(e => e.Hive == RegistryHive.LocalMachine));
-                dialog.Parts.AddRange(action.Parts);
-                action = dialog;
-            }
-            var f = new HealthFinding { Status = HealthStatus.Ok, Found = L.T("health.env_duplicate.found", action.Parts.Count), Action = action };
-            f.Details.AddRange(lists.SelectMany(l => l).Where(s => s.SameAs != null).SelectMany(s => new[] { s.Var.KeyLine, s.SameAs.Var.KeyLine }).Distinct());
+            if (rows.Count == 0) yield break;
+            var f = EntriesFinding(HealthStatus.Ok, L.T("health.env_duplicate.found", rows.Count), rows);
+            f.Details.AddRange(keys.Distinct().Except(f.Details).ToList());
+            f.Advice = L.T("health.env_duplicate.next");   // an OK finding otherwise says there is nothing to do, and here there is something that can be done
             yield return f;
         }
 
         /// <summary>
-        /// Decides which copy of each folder stays. Normally the first: taking a later one out changes nothing about
-        /// what is found first. The exception is a copy written out in full ahead of one written with a variable
-        /// (%SystemRoot%\system32): the one with the variable is the original, so that one stays and the other goes.
-        /// That moves the folder down the list, so it is only done when no other folder sits between the two; when
-        /// one does, neither copy is offered for removal, rather than removing the original.
+        /// Decides which copy of each folder stays, and which of the others can go on its own. The one that stays is
+        /// the first, except when the first is written out in full and a later one in the same variable is written
+        /// with a variable (%SystemRoot%\system32): that one is the original, and it is never the one offered.
+        /// A later copy can always go: taking it out changes nothing about what is found first. Taking the first copy
+        /// out makes the folder count from its next copy on, so it can only go while no other folder starts in
+        /// between; otherwise the order the folders are searched in would change.
         /// </summary>
         static void MarkCopies(List<Segment> list)
         {
-            var order = new List<string>();
             var first = new Dictionary<string, Segment>();
             foreach (var s in list)
-                if (!first.ContainsKey(s.Folder)) { first[s.Folder] = s; order.Add(s.Folder); }
-
-            var originals = new Dictionary<string, Segment>();   // folder → its copy with a variable, when the first copy has none
-            foreach (var f in first.Values)
+                if (!first.ContainsKey(s.Folder)) first[s.Folder] = s;
+            for (int i = 0; i < list.Count; i++)
             {
-                if (f.Raw.Contains("%")) continue;
-                var original = list.FirstOrDefault(s => s.Folder == f.Folder && s.Var == f.Var && s.Raw.Contains("%"));
-                if (original != null) originals[f.Folder] = original;
-            }
-            var moved = new Dictionary<string, Segment>(originals);
-            for (bool again = true; again; )
-            {
-                again = false;
-                foreach (var folder in moved.Keys.ToList())
-                {
-                    int from = list.IndexOf(first[folder]), to = list.IndexOf(moved[folder]);
-                    var between = list.Skip(from + 1).Take(to - from - 1).FirstOrDefault(s => first[s.Folder] == s && !moved.ContainsKey(s.Folder));
-                    if (between == null) continue;
-                    first[folder].Blocker = between;
-                    moved.Remove(folder);
-                    again = true;
-                }
-            }
-            // Whatever the above let through, every folder must still be met in the order it was.
-            Func<Segment, bool> stays = s => (moved.ContainsKey(s.Folder) ? moved[s.Folder] : first[s.Folder]) == s;
-            if (!list.Where(stays).Select(s => s.Folder).SequenceEqual(order))
-            {
-                foreach (var folder in moved.Keys) first[folder].Blocker = moved[folder];
-                moved.Clear();
-            }
-
-            foreach (var s in list)
-            {
-                Segment original;
-                bool held = originals.TryGetValue(s.Folder, out original) && !moved.ContainsKey(s.Folder);   // its original couldn't be the one kept
-                if (held && s == first[s.Folder]) s.SameAs = original;   // shown, with what is in the way
-                else if (held && s == original) continue;                // Windows' own copy is never the one to go
-                else if (!stays(s)) s.SameAs = moved.ContainsKey(s.Folder) ? moved[s.Folder] : first[s.Folder];
+                var s = list[i];
+                var f = first[s.Folder];
+                var original = f.Raw.Contains("%") ? null : list.FirstOrDefault(o => o.Folder == f.Folder && o.Var == f.Var && o.Raw.Contains("%"));
+                var keeper = original ?? f;
+                if (s == keeper) continue;
+                s.SameAs = keeper;
+                if (s != f) continue;
+                int next = list.FindIndex(i + 1, o => o.Folder == s.Folder);
+                s.Blocker = list.Skip(i + 1).Take(next - i - 1).FirstOrDefault(o => first[o.Folder] == o);
             }
         }
 
@@ -481,10 +492,14 @@ namespace Sweepfella
             const FileSystemRights AddFiles = FileSystemRights.WriteData | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
             string profiles = (Path.GetDirectoryName(Env.UserProfile) ?? "").TrimEnd('\\') + "\\";
             var lines = new List<HealthPart>();
-            foreach (var v in ReadEnvironment(false).Where(v => v.IsPath))
+            var paths = ReadEnvironment(false).Where(v => v.IsPath).ToList();
+            // The folders this user's own PATH lists: one of them has no business in the machine's as well.
+            var own = new HashSet<string>(paths.Where(v => !v.Machine).SelectMany(v => v.Raw.Split(';').Select(raw => FolderOf(raw, v.Expandable))).Where(f => f != null));
+            foreach (var v in paths)
             {
-                foreach (var e in Entries(v.Value).Distinct(StringComparer.OrdinalIgnoreCase))
+                foreach (var p in Pieces(v))
                 {
+                    string e = p.Text;
                     if (StartsWithVariable.IsMatch(e)) continue;   // reported as an entry that leads nowhere
                     if (!RootedPath.IsMatch(e))
                     {
@@ -492,7 +507,14 @@ namespace Sweepfella
                         continue;
                     }
                     if (!v.Machine || !OnFixedDrive(e)) continue;
-                    if (profiles.Length > 3 && e.StartsWith(profiles, StringComparison.OrdinalIgnoreCase)) { lines.Add(EntryLine(v, e, "personal")); continue; }
+                    if (profiles.Length > 3 && e.StartsWith(profiles, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var line = EntryLine(v, e, "personal");
+                        // Still found by the user it belongs to, so nothing they run stops working.
+                        if (own.Contains(FolderOf(p.Raw, v.Expandable) ?? "")) Removable(line, v, p.Index, p.Raw, "personal", false);
+                        lines.Add(line);
+                        continue;
+                    }
                     if (Directory.Exists(e))
                     {
                         if (AnyAccountCan(e, AddFiles)) lines.Add(EntryLine(v, e, "writable"));
@@ -504,7 +526,7 @@ namespace Sweepfella
                     if (!string.IsNullOrEmpty(parent) && AnyAccountCan(parent, AddFiles | FileSystemRights.AppendData)) lines.Add(EntryLine(v, e, "creatable"));
                 }
             }
-            if (lines.Count > 0) yield return EntriesFinding(L.T("health.path_writable.found", lines.Count), lines);
+            if (lines.Count > 0) yield return EntriesFinding(HealthStatus.Note, L.T("health.path_writable.found", lines.Count), lines);
         }
     }
 }

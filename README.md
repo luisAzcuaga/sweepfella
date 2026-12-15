@@ -110,9 +110,10 @@ inform (free space, disks, the power plan, how long a start takes) are in the Su
 a look (a disk running out of space).
 
 Where the fix is safe and can be undone, a button does it: deleting a task, service or menu extension whose file is
-gone, removing leftover startup switches or repeated PATH entries (each saved first as a `.reg` or `.xml` in `Sweepfella-backups` next to the
+gone, removing leftover startup switches, or an environment entry that is repeated or leads nowhere (each saved first as a `.reg` or `.xml` in `Sweepfella-backups` next to the
 exe), and turning startup entries off with the same switch Task Manager uses. Findings made of several items expand
-so you can tick only the ones to act on. A driver no program owns can be removed
+so you can tick only the ones to act on. Environment variables are the exception: no ticking there, the
+button removes the one entry that is selected, one confirmation at a time. A driver no program owns can be removed
 too; that has no backup and no way back, and the confirmation says so in red. Everything else opens the Windows tool
 where it is dealt with. Without administrator rights the tab only reports.
 Repeated failures come with a diagnosis instead of a count: whether the device works now, the error a service gives and

@@ -44,8 +44,10 @@ namespace Sweepfella
             public readonly List<ListViewItem> Children = new List<ListViewItem>();
             public HealthAction Action { get { return Finding.Action; } }
             public int Parts { get { return Action == null ? 0 : Action.PartCount; } }
-            public List<int> PickedParts { get { return Enumerable.Range(0, Parts).Where(i => Picked[i] && Action.PartCanAct(i)).ToList(); } }
-            public int Actionable { get { return Enumerable.Range(0, Parts).Count(i => Action.PartCanAct(i)); } }
+            public List<int> PickedParts { get { return Enumerable.Range(0, Parts).Where(i => Picked[i] && Pickable(i)).ToList(); } }
+            public int Actionable { get { return Enumerable.Range(0, Parts).Count(Pickable); } }
+            /// <summary>Whether the part gets a checkbox. Where the action takes one part at a time, none does: the selected row is the choice.</summary>
+            public bool Pickable(int i) { return Action.PartCanAct(i) && !Action.OnePart; }
         }
 
         sealed class Part
@@ -279,7 +281,7 @@ namespace Sweepfella
             foreach (var child in n.Children)
             {
                 var part = (Part)child.Tag;
-                if (n.Action.PartCanAct(part.Index)) child.Checked = n.Picked[part.Index];
+                if (n.Pickable(part.Index)) child.Checked = n.Picked[part.Index];
                 else list.HideCheckBox(child);
             }
         }
@@ -313,7 +315,7 @@ namespace Sweepfella
         {
             if (list.SelectedItems.Count == 0) return null;
             var part = list.SelectedItems[0].Tag as Part;
-            if (part != null) return part.Node.Action.IsFix ? part.Node.Action.PartName(part.Index) : null;   // a folder in a list to read is nothing to look up
+            if (part != null) return part.Node.Action.IsFix && !part.Node.Action.OnePart ? part.Node.Action.PartName(part.Index) : null;   // a folder in a list to read is nothing to look up
             var f = ((Node)list.SelectedItems[0].Tag).Finding;
             if (f.Subject == null || f.Area == "basics") return null;
             // A task's name is the last part of its path; a COM class id means nothing to a search engine.
@@ -338,13 +340,30 @@ namespace Sweepfella
         void UpdateAction()
         {
             var n = SelectedNode();
-            var action = n == null ? null : n.Action;
-            act.Visible = action != null && (action.PartCount == 0 || n.Actionable > 0 || !action.IsFix);
+            int one;
+            var action = SelectedAction(out one);
+            act.Visible = action != null && (action.PartCount == 0 || n.Actionable > 0 || !action.IsFix || one >= 0);
             if (action == null) return;
             bool locked = action.IsFix && !isAdmin;   // shortcuts to Windows tools need no rights
             act.Enabled = !busy && !locked;
             act.Text = L.T("health.action." + action.Label).TrimEnd('…')
-                     + (locked ? "  ·  " + L.T("common.requires_admin") : action.PartCount > 0 && action.IsFix ? "…  (" + Peers(n).Sum(p => p.PickedParts.Count) + ")" : action.IsFix ? "…" : "");
+                     + (locked ? "  ·  " + L.T("common.requires_admin") : action.PartCount > 0 && action.IsFix && one < 0 ? "…  (" + Peers(n).Sum(p => p.PickedParts.Count) + ")" : action.IsFix ? "…" : "");
+        }
+
+        /// <summary>
+        /// What the button does for the selected row. Where the finding's action takes one part at a time, that is
+        /// the selected part if it can be acted on (its index comes back in <paramref name="part"/>), and otherwise
+        /// the finding's fallback: the Windows tool.
+        /// </summary>
+        HealthAction SelectedAction(out int part)
+        {
+            part = -1;
+            var n = SelectedNode();
+            if (n == null || n.Action == null || !n.Action.OnePart) return n == null ? null : n.Action;
+            var selected = list.SelectedItems[0].Tag as Part;
+            if (selected == null || !n.Action.PartCanAct(selected.Index)) return n.Action.Fallback;
+            part = selected.Index;
+            return n.Action;
         }
 
         static string Key(HealthFinding f) { return f.Id + "|" + f.Subject; }
@@ -378,9 +397,10 @@ namespace Sweepfella
         async Task ActAsync()
         {
             var n = SelectedNode();
-            if (busy || n == null || n.Action == null || (n.Action.IsFix && !isAdmin)) return;
+            int one;
+            var action = SelectedAction(out one);
+            if (busy || n == null || action == null || (action.IsFix && !isAdmin)) return;
             var f = n.Finding;
-            var action = n.Action;
             string name = L.T("health." + f.Id + ".name") + (f.Subject != null ? ": " + f.Subject : "");
 
             if (action.Kind == HealthActionKind.ShowProgram)
@@ -399,7 +419,12 @@ namespace Sweepfella
             // Ticks count wherever they are: every finding of this kind with something ticked is acted on together.
             var work = new List<KeyValuePair<HealthAction, List<int>>>();
             string subject = f.Subject ?? "";
-            if (action.PartCount > 0)
+            if (one >= 0)
+            {
+                work.Add(new KeyValuePair<HealthAction, List<int>>(action, new List<int> { one }));
+                subject = action.Parts[one].Confirm ?? action.PartName(one);
+            }
+            else if (action.PartCount > 0)
             {
                 foreach (var peer in Peers(n))
                     if (peer.PickedParts.Count > 0) work.Add(new KeyValuePair<HealthAction, List<int>>(peer.Action, peer.PickedParts));
