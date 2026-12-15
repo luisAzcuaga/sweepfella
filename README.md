@@ -102,13 +102,15 @@ From WSL:
 Looks for what makes a Windows installation feel older than it is, as general patterns rather than a list of known
 products: scheduled tasks, services, drivers and right-click extensions left behind by removed programs; everything
 that starts with the PC, grouped by maker; drivers, services, programs and components that fail again and again;
-shutdowns without warning; plus disk health, TRIM, free space and the power plan. Each result explains what it is and what to do.
+shutdowns without warning; environment variables that point at what is gone, make programs load or run something,
+list a folder twice, or leave the PATH for all users open to any account; plus disk health, TRIM, free space and the power plan. Each result
+explains what it is and what to do.
 **Findings** lists every check that looks for problems, including the ones that found none. The figures that only
 inform (free space, disks, the power plan, how long a start takes) are in the Summary tab; one moves here when it needs
 a look (a disk running out of space).
 
 Where the fix is safe and can be undone, a button does it: deleting a task, service or menu extension whose file is
-gone, removing leftover startup switches (each saved first as a `.reg` or `.xml` in `Sweepfella-backups` next to the
+gone, removing leftover startup switches or repeated PATH entries (each saved first as a `.reg` or `.xml` in `Sweepfella-backups` next to the
 exe), and turning startup entries off with the same switch Task Manager uses. Findings made of several items expand
 so you can tick only the ones to act on. A driver no program owns can be removed
 too; that has no backup and no way back, and the confirmation says so in red. Everything else opens the Windows tool

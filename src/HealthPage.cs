@@ -245,7 +245,7 @@ namespace Sweepfella
                     };
                     item.SubItems.Add("");
                     item.SubItems.Add(n.Action.PartInfo(i)).ForeColor = Theme.Subtle;
-                    if (!can) item.ForeColor = Theme.Subtle;
+                    if (!can && n.Action.IsFix) item.ForeColor = Theme.Subtle;   // in a list that is only there to be read, no row is the lesser one
                     list.Items.Add(item);
                     n.Children.Add(item);
                 }
@@ -313,7 +313,7 @@ namespace Sweepfella
         {
             if (list.SelectedItems.Count == 0) return null;
             var part = list.SelectedItems[0].Tag as Part;
-            if (part != null) return part.Node.Action.PartName(part.Index);
+            if (part != null) return part.Node.Action.IsFix ? part.Node.Action.PartName(part.Index) : null;   // a folder in a list to read is nothing to look up
             var f = ((Node)list.SelectedItems[0].Tag).Finding;
             if (f.Subject == null || f.Area == "basics") return null;
             // A task's name is the last part of its path; a COM class id means nothing to a search engine.
@@ -339,12 +339,12 @@ namespace Sweepfella
         {
             var n = SelectedNode();
             var action = n == null ? null : n.Action;
-            act.Visible = action != null && (action.PartCount == 0 || n.Actionable > 0);
+            act.Visible = action != null && (action.PartCount == 0 || n.Actionable > 0 || !action.IsFix);
             if (action == null) return;
             bool locked = action.IsFix && !isAdmin;   // shortcuts to Windows tools need no rights
             act.Enabled = !busy && !locked;
             act.Text = L.T("health.action." + action.Label).TrimEnd('…')
-                     + (locked ? "  ·  " + L.T("common.requires_admin") : action.PartCount > 0 ? "…  (" + Peers(n).Sum(p => p.PickedParts.Count) + ")" : action.IsFix ? "…" : "");
+                     + (locked ? "  ·  " + L.T("common.requires_admin") : action.PartCount > 0 && action.IsFix ? "…  (" + Peers(n).Sum(p => p.PickedParts.Count) + ")" : action.IsFix ? "…" : "");
         }
 
         static string Key(HealthFinding f) { return f.Id + "|" + f.Subject; }
@@ -390,8 +390,10 @@ namespace Sweepfella
             }
             if (action.Kind == HealthActionKind.Open)
             {
-                try { using (System.Diagnostics.Process.Start(action.Target, action.Arguments)) { } }
-                catch (System.ComponentModel.Win32Exception) { }
+                var start = new System.Diagnostics.ProcessStartInfo(action.Target, action.Arguments) { UseShellExecute = true };
+                if (action.Elevated && !isAdmin) start.Verb = "runas";   // Windows asks; started from here as it is, the tool would open read-only
+                try { using (System.Diagnostics.Process.Start(start)) { } }
+                catch (System.ComponentModel.Win32Exception) { }   // not there, or the question was answered with No
                 return;
             }
             // Ticks count wherever they are: every finding of this kind with something ticked is acted on together.

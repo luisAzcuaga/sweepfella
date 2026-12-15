@@ -59,7 +59,7 @@ namespace Sweepfella
     public static partial class HealthScanner
     {
         // Most serious first: the hardware's own state, then what keeps failing, then what can be tidied up.
-        public static readonly string[] Areas = { "basics", "failures", "speed", "remnants", "startup" };
+        public static readonly string[] Areas = { "basics", "failures", "speed", "remnants", "environment", "startup" };
 
         /// <summary>The checks that report a figure rather than look for a problem; while all is well they belong in the summary.</summary>
         public static readonly HashSet<string> Figures = new HashSet<string> { "free_space", "disks", "power_plan", "start_time", "resource_use" };
@@ -85,6 +85,10 @@ namespace Sweepfella
             Run(all, "driver_orphan", "remnants", OrphanDrivers);
             Run(all, "shellext_missing", "remnants", MissingShellExtensions);
             Run(all, "startup_orphan", "remnants", OrphanStartupEntries);
+            Run(all, "env_missing", "environment", EnvironmentRemnants);
+            Run(all, "env_code", "environment", EnvironmentCode);
+            Run(all, "env_duplicate", "environment", EnvironmentDuplicates);
+            Run(all, "path_writable", "environment", WritableSearchFolders);
             Run(all, "startup_vendor", "startup", () => StartupByVendor(tasks));
             Run(all, "shutdowns", "failures", UnexpectedShutdowns);
             Run(all, "driver_fails", "failures", FailingDrivers);

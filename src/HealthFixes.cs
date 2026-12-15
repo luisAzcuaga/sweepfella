@@ -9,7 +9,7 @@ using Microsoft.Win32;
 
 namespace Sweepfella
 {
-    public enum HealthActionKind { DeleteTask, DeleteService, DeleteShellExtension, DeleteStartupSwitches, DisableStartup, RemoveDriver, ManualService, Open, ShowProgram }
+    public enum HealthActionKind { DeleteTask, DeleteService, DeleteShellExtension, DeleteStartupSwitches, DisableStartup, RemoveDriver, ManualService, RemovePathEntries, Open, ShowProgram }
 
     /// <summary>A remembered on/off switch for a startup entry: a value under Explorer\StartupApproved\&lt;Key&gt;.</summary>
     public sealed class StartupSwitch
@@ -21,6 +21,16 @@ namespace Sweepfella
         {
             get { return (Hive == RegistryHive.CurrentUser ? @"HKCU\" : @"HKLM\") + @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\" + Key; }
         }
+    }
+
+    /// <summary>One entry of a list variable (PATH and the like) that repeats another one.</summary>
+    public sealed class PathEntry
+    {
+        public RegistryHive Hive;
+        public string Name;          // the variable
+        public int Index;            // its place among the value's ';'-separated pieces
+        public string Raw;           // the piece, exactly as stored
+        public string ValueAtScan;   // the whole value it was found in: if that has changed since, nothing is touched
     }
 
     /// <summary>Something that starts with Windows and how it can be switched off, if it can.</summary>
@@ -40,6 +50,8 @@ namespace Sweepfella
     {
         public string Name, Info;
         public bool CanAct = true;
+        public int Rank;   // for parts that are listed in an order of their own
+        public object Source;   // what the scanner read it from, when the finding's details need it
     }
 
     /// <summary>What the Health tab can do about a finding: a fix that can be undone, or a shortcut to the right tool.</summary>
@@ -49,8 +61,10 @@ namespace Sweepfella
         public string Label;          // strings: health.action.<Label>
         public string Target;         // task path, service name, handler key, file to open or text to copy
         public string Arguments;
+        public bool Elevated;         // a tool that only lets its settings be changed when started as administrator
         public readonly List<StartupSwitch> Switches = new List<StartupSwitch>();
         public readonly List<StartupEntry> Entries = new List<StartupEntry>();
+        public readonly List<PathEntry> PathEntries = new List<PathEntry>();
         public readonly List<HealthPart> Parts = new List<HealthPart>();   // same order as the list they describe
         /// <summary>Removing a driver can't be undone and has no backup: the confirmation says so in red.</summary>
         public bool Irreversible { get { return Kind == HealthActionKind.RemoveDriver; } }
@@ -61,8 +75,8 @@ namespace Sweepfella
         public string PartName(int i) { return Parts[i].Name; }
         public string PartInfo(int i) { return Parts[i].Info; }
         public bool PartCanAct(int i) { return Parts[i].CanAct; }
-        /// <summary>Leftovers start out selected; switching off something that works is opt-in.</summary>
-        public bool PickedByDefault { get { return Kind != HealthActionKind.DisableStartup; } }
+        /// <summary>Leftovers start out selected; switching off something that works, or editing a list that works, is opt-in.</summary>
+        public bool PickedByDefault { get { return Kind != HealthActionKind.DisableStartup && Kind != HealthActionKind.RemovePathEntries; } }
     }
 
     public sealed class FixResult
@@ -102,6 +116,7 @@ namespace Sweepfella
                 case HealthActionKind.DisableStartup: return Disable(action.Entries.Where((e, i) => picked(i) && e.CanDisable).ToList());
                 case HealthActionKind.RemoveDriver: return RemoveDriver(action.Target);
                 case HealthActionKind.ManualService: return ManualService(action.Target);
+                case HealthActionKind.RemovePathEntries: return RemovePathEntries(action.PathEntries.Where((e, i) => picked(i)).ToList());
             }
             throw new InvalidOperationException();
         }
@@ -302,6 +317,70 @@ namespace Sweepfella
             if (result.Freed > 0) Stats.Add(result.Freed);
             return result;
         }
+
+        const string UserEnvironment = "Environment";
+        const string MachineEnvironment = @"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+
+        /// <summary>
+        /// Takes repeated entries out of list variables, leaving every other piece of the value as it was. Nothing is
+        /// written unless each value is still what the scan saw and each folder removed is still listed by a copy that
+        /// stays. The whole environment key is saved first as a .reg file.
+        /// </summary>
+        static FixResult RemovePathEntries(List<PathEntry> entries)
+        {
+            var result = new FixResult();
+            bool admin = Elevation.IsAdmin();
+            // Machine first: what stays there also covers the user's copies of PATH.
+            foreach (var group in entries.GroupBy(e => new { e.Hive, e.Name }).OrderBy(g => g.Key.Hive == RegistryHive.LocalMachine ? 0 : 1))
+            {
+                bool machine = group.Key.Hive == RegistryHive.LocalMachine;
+                if (machine && !admin) { result.NeedAdmin += group.Count(); continue; }
+                string path = machine ? MachineEnvironment : UserEnvironment;
+                using (var baseKey = RegistryKey.OpenBaseKey(group.Key.Hive, RegistryView.Registry64))
+                using (var key = baseKey.OpenSubKey(path, true))
+                {
+                    string value = key == null ? null : key.GetValue(group.Key.Name, null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+                    if (value == null || group.Any(e => e.ValueAtScan != value)) throw new InvalidOperationException(L.T("health.fix.changed"));
+                    var kind = key.GetValueKind(group.Key.Name);
+                    bool expandable = kind == RegistryValueKind.ExpandString;
+                    var pieces = value.Split(';');
+                    var gone = new HashSet<int>(group.Select(e => e.Index));
+                    if (group.Any(e => e.Index >= pieces.Length || pieces[e.Index] != e.Raw)) throw new InvalidOperationException(L.T("health.fix.changed"));
+
+                    var staying = new HashSet<string>(Enumerable.Range(0, pieces.Length).Where(i => !gone.Contains(i)).Select(i => HealthScanner.FolderOf(pieces[i], expandable)).Where(f => f != null));
+                    // The user's PATH comes after the machine's, so a folder the machine lists is still found.
+                    if (!machine && group.Key.Name.Equals("Path", StringComparison.OrdinalIgnoreCase))
+                        using (var machineBase = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+                        using (var machineKey = machineBase.OpenSubKey(MachineEnvironment))
+                        {
+                            string machinePath = machineKey == null ? null : machineKey.GetValue("Path", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+                            bool expands = machinePath != null && machineKey.GetValueKind("Path") == RegistryValueKind.ExpandString;
+                            foreach (var piece in (machinePath ?? "").Split(';'))
+                            {
+                                string folder = HealthScanner.FolderOf(piece, expands);
+                                if (folder != null) staying.Add(folder);
+                            }
+                        }
+                    if (gone.Any(i => !staying.Contains(HealthScanner.FolderOf(pieces[i], expandable) ?? ""))) throw new InvalidOperationException(L.T("health.fix.changed"));
+
+                    result.Backup = NewBackup("environment", group.Key.Name + (machine ? "" : " (user)"), ".reg");
+                    ExportKey((machine ? @"HKLM\" : @"HKCU\") + path, result.Backup);
+                    try { key.SetValue(group.Key.Name, string.Join(";", pieces.Where((p, i) => !gone.Contains(i))), kind); }
+                    catch (Exception) { Discard(result.Backup); throw; }
+                    result.Done += gone.Count;
+                }
+            }
+            if (result.Done > 0)
+            {
+                // Tells running programs (Explorer first) to read the environment again, as Windows' own dialog does.
+                IntPtr ignored;
+                SendMessageTimeout(new IntPtr(0xFFFF), 0x001A, IntPtr.Zero, "Environment", 0x0002, 3000, out ignored);
+            }
+            return result;
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wParam, string lParam, uint flags, uint timeout, out IntPtr result);
 
         static bool DeleteAtRestart(string file)
         {
